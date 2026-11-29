@@ -17,6 +17,8 @@ This change introduces namespaced principals and tenant-specific storage. It mus
 - Host Redis instance records and user indexes use separate, digest-based tenant namespaces. Tenant-bound records are not written to flat Telegram keys.
 - Public host slugs include a tenant digest suffix so identical project names cannot claim the same path/subdomain URL across tenants.
 - Firecracker state is stored under tenant/user-specific directories. Lifecycle operations require owner context and do not fall back to a shared root.
+- Hosting quotas, duplicate-instance replacement, stop/delete operations, billing settlement, and start-rate windows are scoped to the exact tenant owner.
+- The legacy deploy queue currently carries only a numeric Telegram user ID. Tenant-owned starts therefore bypass that queue and use the tenant-aware direct path until tenant identity is persisted and enforced end-to-end in the queue, worker, and host registry.
 
 ## Legacy data treatment
 
