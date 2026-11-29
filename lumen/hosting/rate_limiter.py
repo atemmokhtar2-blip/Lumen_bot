@@ -17,7 +17,13 @@ from typing import Deque
 logger = logging.getLogger("tbe.hosting.rate_limiter")
 
 _lock = Lock()
-_starts: dict[int, Deque[float]] = defaultdict(deque)
+_starts: dict[tuple[str, int], Deque[float]] = defaultdict(deque)
+
+
+def _owner_key(user_id: int, tenant_id: str | None = None) -> tuple[str, int]:
+    uid = int(user_id or 0)
+    tenant = str(tenant_id or "").strip()
+    return (f"tenant:{tenant}" if tenant else "telegram", uid)
 
 
 def max_concurrent(user_id: int = 0, tenant_id: str | None = None) -> int:
@@ -64,7 +70,7 @@ def check_can_start(*, user_id: int, running_count: int, tenant_id: str | None =
     lim_h = max_starts_per_hour(uid)
     now = time.time()
     with _lock:
-        q = _starts[uid]
+        q = _starts[_owner_key(uid, tenant_id)]
         while q and now - q[0] > 3600:
             q.popleft()
         if len(q) >= lim_h:
@@ -72,9 +78,9 @@ def check_can_start(*, user_id: int, running_count: int, tenant_id: str | None =
     return True, "ok"
 
 
-def record_start(user_id: int) -> None:
+def record_start(user_id: int, tenant_id: str | None = None) -> None:
     with _lock:
-        _starts[int(user_id or 0)].append(time.time())
+        _starts[_owner_key(user_id, tenant_id)].append(time.time())
 
 
 __all__ = [
