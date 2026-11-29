@@ -345,3 +345,29 @@ def test_host_delete_rechecks_tenant_and_removes_durable_row(tmp_path, monkeypat
     assert allowed.ok
     assert store.rows == []
     assert "owned-host" not in service._instances
+
+
+def test_legacy_json_host_rows_without_tenant_are_quarantined(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    from lumen.engine.services.hosting.service import HostingService
+
+    state_dir = tmp_path / "hosting"
+    state_dir.mkdir()
+    (state_dir / "instances.json").write_text(
+        json.dumps({
+            "instances": [{
+                "instance_id": "legacy-json-host",
+                "user_id": 321,
+                "project_path": str(tmp_path / "legacy-project"),
+                "status": "running",
+            }]
+        }),
+        encoding="utf-8",
+    )
+
+    service = HostingService(tmp_path)
+    instance = service._instances["legacy-json-host"]
+    assert instance.tenant_id == "legacy:unscoped"
+    assert service.get("legacy-json-host", user_id=321) is None
+    assert service.get("legacy-json-host", user_id=321, tenant_id="tenant/acme") is None
