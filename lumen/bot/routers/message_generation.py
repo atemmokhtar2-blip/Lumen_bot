@@ -138,6 +138,7 @@ async def execute_bot_generation(
                         if (
                             st_live is not None
                             and int(getattr(st_live, "user_id", 0) or 0) == int(uid or 0)
+                            and str(getattr(st_live, "principal_id", "") or "") == f"telegram:{int(uid or 0)}"
                         ):
                             bp = (getattr(st_live, "extensions", None) or {}).get("pending_action") or {}
                             from lumen.engine.services.multi_agent.hitl import confirmation_token_for_state
