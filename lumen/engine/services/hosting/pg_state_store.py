@@ -18,6 +18,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tbe_host_instances (
   instance_id TEXT PRIMARY KEY,
   user_id BIGINT NOT NULL,
+  tenant_id TEXT NOT NULL DEFAULT '',
   project_path TEXT NOT NULL DEFAULT '',
   entry_point TEXT NOT NULL DEFAULT '',
   bot_username TEXT NOT NULL DEFAULT '',
@@ -74,6 +75,8 @@ class PgHostStateStore:
         NOT EXISTS does not add columns — must ALTER explicitly.
         """
         alters = (
+            # Rows created before tenant binding are ambiguous and stay quarantined.
+            ("tenant_id", "TEXT NOT NULL DEFAULT 'legacy:unscoped'"),
             ("sandbox_backend", "TEXT NOT NULL DEFAULT ''"),
             ("last_diagnosis", "TEXT NOT NULL DEFAULT ''"),
             ("token_fp", "TEXT NOT NULL DEFAULT ''"),
@@ -116,7 +119,7 @@ class PgHostStateStore:
         if isinstance(row, dict):
             return dict(row)
         keys = [
-            "instance_id", "user_id", "project_path", "entry_point", "bot_username",
+            "instance_id", "user_id", "tenant_id", "project_path", "entry_point", "bot_username",
             "status", "deployment_id", "sandbox_backend", "pid", "started_at", "last_error",
             "last_diagnosis", "token_fp", "public_base_url", "webhook_public_url", "internal_port", "platform", "cpu_quota", "memory_mb", "version_ref",
             "last_health_at", "updated_at",
@@ -125,7 +128,7 @@ class PgHostStateStore:
 
     def list_all(self) -> list[dict[str, Any]]:
         sql = (
-            "SELECT instance_id, user_id, project_path, entry_point, bot_username, status, "
+            "SELECT instance_id, user_id, tenant_id, project_path, entry_point, bot_username, status, "
             "deployment_id, sandbox_backend, pid, started_at, last_error, last_diagnosis, "
             "token_fp, public_base_url, webhook_public_url, internal_port, platform, "
             "cpu_quota, memory_mb, version_ref, last_health_at, updated_at "
@@ -157,6 +160,7 @@ class PgHostStateStore:
         payload = {
             "instance_id": inst["instance_id"],
             "user_id": int(inst["user_id"]),
+            "tenant_id": str(inst.get("tenant_id") or ""),
             "project_path": inst.get("project_path") or "",
             "entry_point": inst.get("entry_point") or "",
             "bot_username": inst.get("bot_username") or "",
@@ -180,16 +184,15 @@ class PgHostStateStore:
         }
         sql = """
                     INSERT INTO tbe_host_instances (
-                      instance_id, user_id, project_path, entry_point, bot_username,
+                      instance_id, user_id, tenant_id, project_path, entry_point, bot_username,
                       status, deployment_id, sandbox_backend, pid, started_at, last_error, last_diagnosis,
                       token_fp, public_base_url, webhook_public_url, internal_port, platform, cpu_quota, memory_mb, version_ref, last_health_at, updated_at
                     ) VALUES (
-                      %(instance_id)s, %(user_id)s, %(project_path)s, %(entry_point)s, %(bot_username)s,
+                      %(instance_id)s, %(user_id)s, %(tenant_id)s, %(project_path)s, %(entry_point)s, %(bot_username)s,
                       %(status)s, %(deployment_id)s, %(sandbox_backend)s, %(pid)s, %(started_at)s, %(last_error)s, %(last_diagnosis)s,
                       %(token_fp)s, %(public_base_url)s, %(webhook_public_url)s, %(internal_port)s, %(platform)s, %(cpu_quota)s, %(memory_mb)s, %(version_ref)s, %(last_health_at)s, %(updated_at)s
                     )
                     ON CONFLICT (instance_id) DO UPDATE SET
-                      user_id=EXCLUDED.user_id,
                       project_path=EXCLUDED.project_path,
                       entry_point=EXCLUDED.entry_point,
                       bot_username=EXCLUDED.bot_username,
@@ -210,11 +213,15 @@ class PgHostStateStore:
                       version_ref=EXCLUDED.version_ref,
                       last_health_at=EXCLUDED.last_health_at,
                       updated_at=EXCLUDED.updated_at
+                    WHERE tbe_host_instances.user_id = EXCLUDED.user_id
+                      AND tbe_host_instances.tenant_id = EXCLUDED.tenant_id
                     """
         try:
             with self._connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(sql, payload)
+                    if cur.rowcount != 1:
+                        raise PermissionError("host_instance_owner_mismatch")
                 conn.commit()
         except Exception as exc:
             name = type(exc).__name__
@@ -237,7 +244,7 @@ class PgHostStateStore:
             conn.commit()
 
     def running_for_user_or_token(
-        self, *, user_id: int, project_path: str, token_fp: str
+        self, *, user_id: int, project_path: str, token_fp: str, tenant_id: str = ""
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -245,14 +252,15 @@ class PgHostStateStore:
                     """
                     SELECT instance_id, user_id, project_path, entry_point, bot_username,
                            status, deployment_id, sandbox_backend, pid, started_at, last_error, last_diagnosis,
-                           token_fp, public_base_url, webhook_public_url, internal_port, platform,
+                           tenant_id, token_fp, public_base_url, webhook_public_url, internal_port, platform,
                            cpu_quota, memory_mb, version_ref, last_health_at, updated_at
                     FROM tbe_host_instances
                     WHERE status = 'running'
                       AND user_id = %s
+                      AND tenant_id = %s
                       AND (project_path = %s OR (token_fp != '' AND token_fp = %s))
                     """,
-                    (int(user_id), project_path, token_fp or ""),
+                    (int(user_id), str(tenant_id or ""), project_path, token_fp or ""),
                 )
                 rows = cur.fetchall()
         return [self._row_to_dict(r) for r in rows]
