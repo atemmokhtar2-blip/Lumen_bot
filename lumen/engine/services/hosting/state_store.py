@@ -20,6 +20,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS instances (
     instance_id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT '',
     project_path TEXT NOT NULL,
     entry_point TEXT DEFAULT '',
     bot_username TEXT DEFAULT '',
@@ -90,6 +91,9 @@ class HostingStateStore:
         except Exception:
             pass
         for col, decl in (
+            # Existing rows are ambiguous: before tenant_id was persisted we
+            # cannot safely infer whether they belonged to Telegram or a tenant.
+            ("tenant_id", "TEXT NOT NULL DEFAULT 'legacy:unscoped'"),
             ("public_base_url", "TEXT DEFAULT ''"),
             ("webhook_public_url", "TEXT DEFAULT ''"),
             ("internal_port", "INTEGER DEFAULT 0"),
@@ -117,11 +121,11 @@ class HostingStateStore:
         rows = conn.execute("SELECT * FROM instances").fetchall()
         return [self._row_to_dict(r) for r in rows]
 
-    def list_for_user(self, user_id: int) -> list[dict[str, Any]]:
+    def list_for_user(self, user_id: int, *, tenant_id: str = "") -> list[dict[str, Any]]:
         conn = self._conn()
         rows = conn.execute(
-            "SELECT * FROM instances WHERE user_id = ?",
-            (int(user_id),),
+            "SELECT * FROM instances WHERE user_id = ? AND tenant_id = ?",
+            (int(user_id), str(tenant_id or "")),
         ).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
@@ -140,16 +144,15 @@ class HostingStateStore:
             diag = inst.get("last_diagnosis") or {}
             if not isinstance(diag, str):
                 diag = json.dumps(diag, ensure_ascii=False)
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO instances (
-                    instance_id, user_id, project_path, entry_point, bot_username,
+                    instance_id, user_id, tenant_id, project_path, entry_point, bot_username,
                     status, deployment_id, sandbox_backend, pid, started_at, last_error,
                     last_diagnosis, token_fp, public_base_url, webhook_public_url, internal_port, platform, cpu_quota, memory_mb, version_ref, last_health_at,
                     updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(instance_id) DO UPDATE SET
-                    user_id=excluded.user_id,
                     project_path=excluded.project_path,
                     entry_point=excluded.entry_point,
                     bot_username=excluded.bot_username,
@@ -170,10 +173,13 @@ class HostingStateStore:
                     version_ref=excluded.version_ref,
                     last_health_at=excluded.last_health_at,
                     updated_at=excluded.updated_at
+                WHERE instances.user_id = excluded.user_id
+                  AND instances.tenant_id = excluded.tenant_id
                 """,
                 (
                     inst["instance_id"],
                     int(inst["user_id"]),
+                    str(inst.get("tenant_id") or ""),
                     inst.get("project_path") or "",
                     inst.get("entry_point") or "",
                     inst.get("bot_username") or "",
@@ -196,6 +202,8 @@ class HostingStateStore:
                     time.time(),
                 ),
             )
+            if cursor.rowcount != 1:
+                raise PermissionError("host_instance_owner_mismatch")
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
@@ -212,7 +220,7 @@ class HostingStateStore:
             raise
 
     def running_for_user_or_token(
-        self, *, user_id: int, project_path: str, token_fp: str
+        self, *, user_id: int, project_path: str, token_fp: str, tenant_id: str = ""
     ) -> list[dict[str, Any]]:
         """Atomically list conflicting running instances for stop-before-start."""
         conn = self._conn()
@@ -223,9 +231,10 @@ class HostingStateStore:
                 SELECT * FROM instances
                 WHERE status = 'running'
                   AND user_id = ?
+                  AND tenant_id = ?
                   AND (project_path = ? OR (token_fp != '' AND token_fp = ?))
                 """,
-                (int(user_id), project_path, token_fp or ""),
+                (int(user_id), str(tenant_id or ""), project_path, token_fp or ""),
             ).fetchall()
             result = [self._row_to_dict(r) for r in rows]
             conn.execute("COMMIT")
