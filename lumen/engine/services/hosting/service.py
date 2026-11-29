@@ -63,7 +63,12 @@ class HostingService:
                 try:
                     data = json.loads(self.state_file.read_text(encoding="utf-8"))
                     for row in data.get("instances", []):
-                        inst = self._inst_from_row(row)
+                        legacy_row = dict(row or {})
+                        # Old JSON records without an explicit tenant field have
+                        # ambiguous ownership. Never silently expose them as Telegram.
+                        if "tenant_id" not in legacy_row:
+                            legacy_row["tenant_id"] = "legacy:unscoped"
+                        inst = self._inst_from_row(legacy_row)
                         from lumen.engine.schemas.hosting_contract import HostInstanceRecord
 
                         self._store.upsert(
