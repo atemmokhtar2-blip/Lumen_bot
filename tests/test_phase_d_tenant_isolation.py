@@ -371,3 +371,31 @@ def test_legacy_json_host_rows_without_tenant_are_quarantined(tmp_path, monkeypa
     assert instance.tenant_id == "legacy:unscoped"
     assert service.get("legacy-json-host", user_id=321) is None
     assert service.get("legacy-json-host", user_id=321, tenant_id="tenant/acme") is None
+
+
+def test_host_start_rate_limits_are_namespaced_by_tenant(monkeypatch):
+    from lumen.hosting import rate_limiter
+
+    with rate_limiter._lock:
+        rate_limiter._starts.clear()
+    monkeypatch.setattr(rate_limiter, "max_starts_per_hour", lambda _uid: 1)
+
+    rate_limiter.record_start(7001, tenant_id="tenant:alpha")
+    blocked, reason = rate_limiter.check_can_start(
+        user_id=7001, running_count=0, tenant_id="tenant:alpha"
+    )
+    assert not blocked
+    assert "starts_per_hour" in reason
+
+    allowed, _ = rate_limiter.check_can_start(
+        user_id=7001, running_count=0, tenant_id="tenant:beta"
+    )
+    assert allowed
+
+    telegram_allowed, _ = rate_limiter.check_can_start(
+        user_id=7001, running_count=0
+    )
+    assert telegram_allowed
+
+    with rate_limiter._lock:
+        rate_limiter._starts.clear()
