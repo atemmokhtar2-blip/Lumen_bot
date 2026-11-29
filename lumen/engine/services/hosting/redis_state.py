@@ -80,6 +80,10 @@ def put_instance(inst: Any) -> bool:
         iid = str(d.get("instance_id") or "")
         uid = int(d.get("user_id") or 0)
         tid = str(d.get("tenant_id") or "")
+        # Version the ownership claim so old flat keys without trustworthy
+        # scope metadata are quarantined rather than treated as Telegram.
+        d["owner_scope"] = "tenant" if tid else "telegram"
+        d["owner_schema"] = 1
         if not iid:
             return False
         from lumen.platform.tenant_isolation import host_instance_redis_key, host_user_index_key
@@ -117,6 +121,11 @@ def get_instance(instance_id: str, *, tenant_id: str = "") -> Optional[dict[str,
         d = json.loads(raw)
         stored_tenant = str(d.get("tenant_id") or "").strip()
         requested_tenant = str(tenant_id or "").strip()
+        expected_scope = "tenant" if requested_tenant else "telegram"
+        # Legacy keys without the new explicit owner marker are ambiguous and
+        # must not be interpreted as Telegram-owned, even when tenant_id is absent.
+        if d.get("owner_schema") != 1 or d.get("owner_scope") != expected_scope:
+            return None
         # Exact namespace match; no cross-tenant or legacy-flat fallback.
         if stored_tenant != requested_tenant:
             return None
