@@ -307,3 +307,41 @@ def test_internal_host_lookup_can_resolve_tenant_owned_record(tmp_path, monkeypa
     assert instance.tenant_id == "tenant/acme"
     assert instance.last_diagnosis["webhook_secret"] == "instance-secret"
     assert service.get_internal("missing") is None
+
+
+def test_host_delete_rechecks_tenant_and_removes_durable_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    from lumen.engine.services.hosting.service import HostingService
+    from lumen.engine.services.hosting import redis_state
+
+    class _Store:
+        def __init__(self):
+            self.rows = [{
+                "instance_id": "owned-host",
+                "user_id": 123,
+                "tenant_id": "tenant/acme",
+                "project_path": str(tmp_path / "project"),
+                "status": "stopped",
+            }]
+
+        def list_all(self):
+            return list(self.rows)
+
+        def delete(self, instance_id):
+            self.rows = [row for row in self.rows if row["instance_id"] != instance_id]
+
+    store = _Store()
+    service = HostingService.__new__(HostingService)
+    service.state_dir = tmp_path
+    service._store = store
+    service._instances = {}
+    monkeypatch.setattr(redis_state, "_client", lambda: None)
+
+    denied = service.delete(instance_id="owned-host", user_id=123, tenant_id="tenant/other")
+    assert not denied.ok
+    assert len(store.rows) == 1
+
+    allowed = service.delete(instance_id="owned-host", user_id=123, tenant_id="tenant/acme")
+    assert allowed.ok
+    assert store.rows == []
+    assert "owned-host" not in service._instances
