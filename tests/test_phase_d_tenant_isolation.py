@@ -229,3 +229,81 @@ def test_public_host_slugs_are_tenant_namespaced(monkeypatch):
     assert a["public_url"] != b["public_url"]
     assert a["slug"].startswith("dashboard-")
     assert b["slug"].startswith("dashboard-")
+
+
+def test_host_state_store_persists_tenant_and_rejects_owner_reassignment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    from lumen.engine.services.hosting.state_store import HostingStateStore
+
+    store = HostingStateStore(tmp_path / "hosting.sqlite3")
+    record = {
+        "instance_id": "tenant-instance",
+        "user_id": 123,
+        "tenant_id": "tenant/acme",
+        "project_path": str(tmp_path / "tenant-project"),
+        "status": "running",
+    }
+    store.upsert(record)
+    assert store.get("tenant-instance")["tenant_id"] == "tenant/acme"
+
+    with pytest.raises(PermissionError, match="host_instance_owner_mismatch"):
+        store.upsert({**record, "tenant_id": "tenant/attacker"})
+
+    assert store.get("tenant-instance")["tenant_id"] == "tenant/acme"
+
+
+def test_legacy_host_state_rows_are_quarantined(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    db = tmp_path / "legacy-hosting.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE instances (
+            instance_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            project_path TEXT NOT NULL,
+            token_fp TEXT DEFAULT '',
+            updated_at REAL NOT NULL
+        );
+        CREATE INDEX idx_instances_user ON instances(user_id);
+        CREATE INDEX idx_instances_token ON instances(token_fp);
+        INSERT INTO instances(instance_id, user_id, project_path, updated_at)
+        VALUES ('old-instance', 77, '/old/project', 1.0);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    from lumen.engine.services.hosting.state_store import HostingStateStore
+    store = HostingStateStore(db)
+    row = store.get("old-instance")
+    assert row is not None
+    assert row["tenant_id"] == "legacy:unscoped"
+
+
+def test_internal_host_lookup_can_resolve_tenant_owned_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    from lumen.engine.services.hosting.service import HostingService
+
+    class _Store:
+        def list_all(self):
+            return [{
+                "instance_id": "tenant-hook",
+                "user_id": 123,
+                "tenant_id": "tenant/acme",
+                "project_path": str(tmp_path / "project"),
+                "status": "running",
+                "last_diagnosis": {"webhook_secret": "instance-secret"},
+            }]
+
+    service = HostingService.__new__(HostingService)
+    service.state_dir = tmp_path
+    service._store = _Store()
+    service._instances = {}
+
+    instance = service.get_internal("tenant-hook")
+    assert instance is not None
+    assert instance.tenant_id == "tenant/acme"
+    assert instance.last_diagnosis["webhook_secret"] == "instance-secret"
+    assert service.get_internal("missing") is None
