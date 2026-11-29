@@ -203,6 +203,33 @@ class HostingService:
             return None
         return inst
 
+    def get_internal(self, instance_id: str) -> HostInstance | None:
+        """Resolve an instance by opaque ID for authenticated internal services only.
+
+        Unlike get(), this deliberately does not infer an end-user owner. Callers
+        must first authenticate an instance-specific secret or equivalent
+        control-plane credential. The durable registry is authoritative.
+        """
+        iid = str(instance_id or "").strip()
+        if not iid or len(iid) > 128:
+            return None
+        try:
+            with exclusive_state_lock(self._lock_path()):
+                rows = self._store.list_all()
+            row = next(
+                (item for item in rows if str(item.get("instance_id") or "") == iid),
+                None,
+            )
+            if row is None:
+                self._instances.pop(iid, None)
+                return None
+            inst = self._inst_from_row(row)
+            self._instances[iid] = inst
+            return inst
+        except Exception:
+            logger.exception("internal host instance lookup failed")
+            return None
+
     def start(
         self,
         *,
