@@ -94,3 +94,22 @@ def test_tenant_host_records_never_enter_telegram_redis_namespace(monkeypatch):
     redis_state.delete_instance("tenant-host", user_id=123, tenant_id="tenant/acme")
     assert redis_state.list_for_user(123, tenant_id="tenant/acme") == []
     assert [x["instance_id"] for x in redis_state.list_for_user(123)] == ["telegram-host"]
+
+
+def test_legacy_flat_redis_records_without_owner_marker_are_quarantined(monkeypatch):
+    import json
+
+    fake = _Redis()
+    monkeypatch.setattr(redis_state, "_client", lambda: fake)
+    legacy_key = host_instance_redis_key("legacy-host")
+    fake.values[legacy_key] = json.dumps({
+        "instance_id": "legacy-host",
+        "user_id": 456,
+        "tenant_id": "",
+        "status": "running",
+    })
+    from lumen.platform.tenant_isolation import host_user_index_key
+    fake.sets[host_user_index_key(456)] = {"legacy-host"}
+
+    assert redis_state.get_instance("legacy-host") is None
+    assert redis_state.list_for_user(456) == []
