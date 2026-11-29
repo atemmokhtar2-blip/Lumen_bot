@@ -251,3 +251,54 @@ def test_postgres_blackboard_scopes_same_numeric_user_to_distinct_principals():
     assert board.get(tenant.state_id).user_text == "tenant private state"
     board.delete(telegram.state_id)
     board.delete(tenant.state_id)
+
+
+def test_postgres_host_registry_persists_and_freezes_tenant_owner():
+    import psycopg
+
+    from lumen.engine.services.hosting.pg_state_store import PgHostStateStore
+
+    # Simulate the pre-tenant schema so the additive migration must quarantine
+    # existing rows instead of silently treating them as Telegram-owned.
+    with psycopg.connect(POSTGRES_URL) as conn:
+        conn.execute("DROP TABLE IF EXISTS tbe_host_instances CASCADE")
+        conn.execute(
+            """
+            CREATE TABLE tbe_host_instances (
+                instance_id TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'stopped'
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_tbe_host_user ON tbe_host_instances(user_id)")
+        conn.execute("CREATE INDEX idx_tbe_host_status ON tbe_host_instances(status)")
+        conn.execute(
+            "INSERT INTO tbe_host_instances(instance_id, user_id, status) VALUES (%s, %s, %s)",
+            ("legacy-host-row", 907, "running"),
+        )
+
+    store = PgHostStateStore(POSTGRES_URL)
+    legacy = next(row for row in store.list_all() if row["instance_id"] == "legacy-host-row")
+    assert legacy["tenant_id"] == "legacy:unscoped"
+
+    instance_id = f"tenant-host-{uuid.uuid4().hex}"
+    record = {
+        "instance_id": instance_id,
+        "user_id": 908,
+        "tenant_id": "tenant:acme",
+        "project_path": "/srv/tenants/acme/project",
+        "status": "running",
+    }
+    store.upsert(record)
+    persisted = next(row for row in store.list_all() if row["instance_id"] == instance_id)
+    assert persisted["tenant_id"] == "tenant:acme"
+
+    with pytest.raises(PermissionError, match="host_instance_owner_mismatch"):
+        store.upsert({**record, "tenant_id": "tenant:attacker"})
+
+    persisted_after = next(row for row in store.list_all() if row["instance_id"] == instance_id)
+    assert persisted_after["tenant_id"] == "tenant:acme"
+
+    store.delete(instance_id)
+    store.delete("legacy-host-row")
