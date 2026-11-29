@@ -10,7 +10,7 @@ class _Pipeline:
         self.ops = []
 
     def setex(self, key, ttl, value):
-        self.ops.append(("setex", key, value))
+        self.ops.append(("setex", key, ttl, value))
         return self
 
     def sadd(self, key, value):
