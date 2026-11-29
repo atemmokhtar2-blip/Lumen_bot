@@ -30,17 +30,21 @@ class _Pipeline:
         return self
 
     def execute(self):
-        for op in self.ops:
-            name, key, value = op
+        for name, *args in self.ops:
             if name == "setex":
+                key, _ttl, value = args
                 self.redis.values[key] = value
             elif name == "sadd":
+                key, value = args
                 self.redis.sets.setdefault(key, set()).add(value)
             elif name == "expire":
+                # TTL is intentionally ignored by this deterministic fake.
                 continue
             elif name == "delete":
+                (key,) = args
                 self.redis.values.pop(key, None)
             elif name == "srem":
+                key, value = args
                 self.redis.sets.setdefault(key, set()).discard(value)
         return []
 
