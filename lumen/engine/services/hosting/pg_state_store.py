@@ -232,6 +232,8 @@ class PgHostStateStore:
                 with self._connect() as conn:
                     with conn.cursor() as cur:
                         cur.execute(sql, payload)
+                        if cur.rowcount != 1:
+                            raise PermissionError("host_instance_owner_mismatch")
                     conn.commit()
             else:
                 raise
@@ -250,9 +252,9 @@ class PgHostStateStore:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT instance_id, user_id, project_path, entry_point, bot_username,
+                    SELECT instance_id, user_id, tenant_id, project_path, entry_point, bot_username,
                            status, deployment_id, sandbox_backend, pid, started_at, last_error, last_diagnosis,
-                           tenant_id, token_fp, public_base_url, webhook_public_url, internal_port, platform,
+                           token_fp, public_base_url, webhook_public_url, internal_port, platform,
                            cpu_quota, memory_mb, version_ref, last_health_at, updated_at
                     FROM tbe_host_instances
                     WHERE status = 'running'
