@@ -230,6 +230,48 @@ class HostingService:
             logger.exception("internal host instance lookup failed")
             return None
 
+    def delete(
+        self,
+        *,
+        instance_id: str,
+        user_id: int,
+        tenant_id: str = "",
+    ) -> HostResult:
+        """Delete an instance only after re-checking exact ownership in durable state."""
+        iid = str(instance_id or "").strip()
+        if not iid or len(iid) > 128:
+            return HostResult(ok=False, message="instance_not_found")
+        from lumen.platform.tenant_isolation import assert_instance_owner
+        try:
+            with exclusive_state_lock(self._lock_path()):
+                rows = self._store.list_all()
+                row = next(
+                    (item for item in rows if str(item.get("instance_id") or "") == iid),
+                    None,
+                )
+                if row is None:
+                    self._instances.pop(iid, None)
+                    return HostResult(ok=False, message="instance_not_found")
+                inst = self._inst_from_row(row)
+                if not assert_instance_owner(
+                    inst, user_id=int(user_id), tenant_id=tenant_id or ""
+                ):
+                    return HostResult(ok=False, message="instance_not_found")
+                self._store.delete(iid)
+                self._instances.pop(iid, None)
+            try:
+                from lumen.engine.services.hosting.redis_state import delete_instance
+                delete_instance(iid, user_id=int(user_id), tenant_id=tenant_id or "")
+            except Exception:
+                logger.warning("host redis cache delete failed instance_id=%s", iid)
+            return HostResult(ok=True, message="instance_deleted", instance=inst)
+        except Exception as exc:
+            logger.exception("host instance delete failed")
+            return HostResult(
+                ok=False,
+                message=f"instance_delete_failed:{type(exc).__name__}",
+            )
+
     def start(
         self,
         *,
