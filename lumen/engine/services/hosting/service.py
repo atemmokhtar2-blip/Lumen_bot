@@ -560,6 +560,7 @@ class HostingService:
         multi = (os.environ.get("TBE_MULTI_TENANT") or "1").strip().lower() in {"1", "true", "yes", "on"}
         if (
             not _serverless_track
+            and not (tenant_id or "").strip()
             and (
                 scale
                 or (os.environ.get("TBE_FORCE_QUEUE") or "0").strip().lower() in {"1", "true", "yes", "on"}
@@ -631,7 +632,7 @@ class HostingService:
         with exclusive_state_lock(self._lock_path()):
             self._load_unlocked()
             for inst in list(self._instances.values()):
-                if inst.user_id != user_id:
+                if inst.user_id != user_id or str(inst.tenant_id or "") != str(tenant_id or ""):
                     continue
                 same_path = Path(inst.project_path).resolve() == path and inst.status == "running"
                 same_token = (
@@ -642,12 +643,15 @@ class HostingService:
                 if same_path or same_token:
                     to_stop.append(inst.instance_id)
         for iid in to_stop:
-            self.stop(instance_id=iid, user_id=user_id)
+            self.stop(instance_id=iid, user_id=user_id, tenant_id=tenant_id or "")
 
         # Host rate limits (concurrent + starts/hour)
         try:
             from lumen.hosting.rate_limiter import check_can_start, record_start
-            running_n = sum(1 for i in self.list_for_user(int(user_id)) if i.status == "running")
+            running_n = sum(
+                1 for i in self.list_for_user(int(user_id), tenant_id=tenant_id or "")
+                if i.status == "running"
+            )
 
             # ── Pro plan bot limit enforcement (FAIL-CLOSED) ──
             # If the entitlement resolver throws (Redis down, import error, etc.)
@@ -672,7 +676,11 @@ class HostingService:
                     message="تعذر التحقق من حدود الاشتراك حالياً. حاول مرة أخرى بعد لحظات.",
                 )
 
-            ok_rl, reason_rl = check_can_start(user_id=int(user_id), running_count=running_n)
+            ok_rl, reason_rl = check_can_start(
+                user_id=int(user_id),
+                running_count=running_n,
+                tenant_id=tenant_id or None,
+            )
             if not ok_rl:
                 return HostResult(ok=False, message=f"حد الاستضافة: {reason_rl}")
         except Exception as rl_exc:
@@ -1010,7 +1018,7 @@ class HostingService:
         self._save()
         try:
             from lumen.hosting.rate_limiter import record_start
-            record_start(int(user_id))
+            record_start(int(user_id), tenant_id=tenant_id or None)
         except Exception:
             pass
         try:
@@ -1382,7 +1390,11 @@ class HostingService:
         try:
             from lumen.hosting.usage_billing import settle_instance
             uid = int(getattr(inst, "user_id", 0) or 0)
-            settle_instance(inst, tenant_id=f"tg:{uid}" if uid else None)
+            owner_tenant = str(getattr(inst, "tenant_id", "") or "").strip()
+            settle_instance(
+                inst,
+                tenant_id=owner_tenant or (f"tg:{uid}" if uid else None),
+            )
         except Exception:
             pass
         # Phase 3: stop local HTTP process if we spawned it
