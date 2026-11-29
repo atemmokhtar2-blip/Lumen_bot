@@ -113,15 +113,19 @@ async def project_delete(request: web.Request) -> web.Response:
     inst = svc.get(instance_id, user_id=uid, tenant_id=tenant.tenant_id)
     if inst is None:
         raise web.HTTPNotFound(text='{"error":"project_not_found"}', content_type="application/json")
-    await asyncio.to_thread(lambda: svc.stop(instance_id=instance_id, user_id=uid, tenant_id=tenant.tenant_id))
-    try:
-        svc._instances.pop(instance_id, None)
-        svc._save()
-        from lumen.engine.services.hosting.redis_state import delete_instance
-
-        delete_instance(instance_id, user_id=uid, tenant_id=tenant.tenant_id)
-    except Exception:
-        pass
+    stopped = await asyncio.to_thread(
+        lambda: svc.stop(instance_id=instance_id, user_id=uid, tenant_id=tenant.tenant_id)
+    )
+    if not stopped.ok:
+        return web.json_response(
+            {"ok": False, "error": "project_stop_failed", "message": stopped.message},
+            status=409,
+        )
+    deleted = await asyncio.to_thread(
+        lambda: svc.delete(instance_id=instance_id, user_id=uid, tenant_id=tenant.tenant_id)
+    )
+    if not deleted.ok:
+        raise web.HTTPNotFound(text='{"error":"project_not_found"}', content_type="application/json")
     return web.json_response({"ok": True, "deleted": instance_id})
 
 
