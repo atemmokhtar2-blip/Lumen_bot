@@ -2,7 +2,7 @@
 # - Build locked Python 3.12 dependencies on the official Debian 13 Python image.
 # - Run on a freshly security-upgraded Debian 13 Python 3.12 image.
 # - Keep the runtime non-root and remove Python packaging/build tooling.
-FROM python:3.12-slim-trixie AS builder
+FROM python:3.15-slim-trixie AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -22,7 +22,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip==26.2.0 setuptools==84.2.
 # Use the same official CPython 3.12 image family, but refresh every Debian
 # runtime package from the configured security repositories during the build.
 # This avoids inheriting the stale Python 3.13 runtime packages from Distroless.
-FROM python:3.12-slim-trixie AS runtime
+FROM python:3.15-slim-trixie AS runtime
 
 RUN apt-get update \
     && apt-get -y upgrade \
