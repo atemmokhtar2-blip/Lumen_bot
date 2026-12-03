@@ -346,6 +346,11 @@ def main() -> None:
                 logger.error("ASSISTANT_ENABLED=1 but Chromium is not installed; assistant tasks will fail")
             else:
                 logger.info("assistant enabled (chromium present)")
+            from lumen.engine.services.assistant_runtime.llm import describe_order
+            import os as _os
+            logger.info("assistant llm order: %s | max_steps=%s max_llm_calls=%s",
+                        describe_order(), _os.getenv("ASSISTANT_MAX_STEPS") or 14,
+                        _os.getenv("ASSISTANT_MAX_LLM_CALLS") or 24)
         except Exception:
             logger.exception("assistant startup check failed")
     api_death = threading.Event()

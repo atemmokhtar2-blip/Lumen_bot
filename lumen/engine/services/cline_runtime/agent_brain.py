@@ -154,8 +154,10 @@ _TOOLSET: "_cv.ContextVar[dict | None]" = _cv.ContextVar("agent_brain_toolset", 
 class use_toolset:
     """``with use_toolset(allowed={...}, schema_hint='...'):`` around ``decide``."""
 
-    def __init__(self, allowed: set[str], schema_hint: str, *, cache: bool = False) -> None:
-        self._v = {"allowed": frozenset(allowed), "hint": schema_hint, "cache": cache}
+    def __init__(self, allowed: set[str], schema_hint: str, *, cache: bool = False, single: bool = False) -> None:
+        # single=True: the caller owns provider failover. One attempt, no sleeping,
+        # no hidden model fan-out; a rate limit surfaces immediately as an error.
+        self._v = {"allowed": frozenset(allowed), "hint": schema_hint, "cache": cache, "single": single}
 
     def __enter__(self):
         self._tok = _TOOLSET.set(self._v)
@@ -389,6 +391,10 @@ def _call_gemini(system: str, user: str, model_id: str) -> str:
     ]
     models = [(model_id or "").strip()] + _FALLBACK_MODELS
     models = [m for m in models if m]
+    _ts_g = _TOOLSET.get()
+    if _ts_g is not None and _ts_g.get("single") and (model_id or "").strip():
+        models = [(model_id or "").strip()]   # the caller picked the model; no fan-out
+        keys = list(keys)[:8]                 # bound latency; cooled keys are skipped next call
     seen: set[str] = set()
     models = [m for m in models if not (m in seen or seen.add(m))]
     if not models:
@@ -602,6 +608,10 @@ def _call_groq(system: str, user: str, model_id: str) -> str:
                     # If ALL keys are cooling (TPM org-level limit), sleep briefly
                     # instead of immediately failing — the limit resets in ~15s.
                     remaining = pool_status().get("groq_keys_ready", 0)
+                    _ts_q = _TOOLSET.get()
+                    if remaining == 0 and _ts_q is not None and _ts_q.get("single"):
+                        # Caller fails over to the next provider instead of us sleeping.
+                        raise RuntimeError(f"groq_rate_limited_tpm:{body[:120]}")
                     if remaining == 0:
                         logger.warning(
                             "groq TPM exhausted (all keys cooling) — sleeping %.1fs for limit reset",
@@ -1233,6 +1243,8 @@ def decide(
         max_attempts = max(1, min(4, int(os.getenv("CLINE_LLM_RETRIES") or "2")))
     except ValueError:
         max_attempts = 2
+    if _ts is not None and _ts.get("single"):
+        max_attempts = 1
 
     provider = choice.provider
     last_error = ""
