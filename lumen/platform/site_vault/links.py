@@ -8,12 +8,15 @@ process are separate, so the store is shared through Postgres in production.
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import threading
 import time
 from dataclasses import dataclass
 
 from .store import normalize_host
+
+logger = logging.getLogger("lumen_api.site_login")
 
 TTL_SEC = 15 * 60
 
@@ -104,6 +107,7 @@ def create_link(user_id: int, url_or_host: str, *, ttl: int = TTL_SEC) -> str:
         raise ValueError("invalid_link_request")
     token = secrets.token_urlsafe(32)
     get_store().put(_h(token), LinkRecord(int(user_id), host, time.time() + ttl))
+    logger.info("site_login: link minted user=%s host=%s token_hash_prefix=%s", int(user_id), host, _h(token)[:8])
     return token
 
 
