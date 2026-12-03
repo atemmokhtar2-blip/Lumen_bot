@@ -17,6 +17,15 @@ from typing import Any
 
 async def vault_fill(mgr: Any, session_id: str, user_id: int,
                      username_ref: str = "", password_ref: str = "") -> dict:
+    import logging
+    r = await _vault_fill(mgr, session_id, user_id, username_ref, password_ref)
+    logging.getLogger("lumen.browser").info(
+        "browser vault_fill: result=%s host=%s", "ok" if r.get("ok") else r.get("error", "error"), r.get("host", "-"))
+    return r
+
+
+async def _vault_fill(mgr: Any, session_id: str, user_id: int,
+                      username_ref: str = "", password_ref: str = "") -> dict:
     from lumen.platform.site_vault import has_grant, normalize_host, resolve_site_login
 
     s = mgr.get(session_id)

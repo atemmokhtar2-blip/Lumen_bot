@@ -45,6 +45,9 @@ _JS = r"""
       if (tag === 'input' || tag === 'textarea' || tag === 'select') {
         const sensitive = e.hasAttribute('data-lvault') || type === 'password' || SENSITIVE_NAME.test(ident) || (e.getAttribute('autocomplete') || '').startsWith('cc-');
         info.sensitive = sensitive;
+        // hints for login/verification detection; never the value
+        if (e.getAttribute('autocomplete')) info.ac = e.getAttribute('autocomplete').slice(0, 30);
+        if (e.name || e.id) info.nm = (e.name || e.id).toString().slice(0, 40);
         if (sensitive) { info.has_value = !!e.value; }
         else if (type === 'checkbox' || type === 'radio') { info.checked = !!e.checked; }
         else if (tag === 'select') { info.value = (e.selectedOptions[0] && e.selectedOptions[0].text || '').slice(0, 80); }
@@ -77,6 +80,41 @@ async def take_snapshot(page: Any) -> dict:
     snap = await page.evaluate(_JS, {"maxElements": MAX_ELEMENTS, "maxText": MAX_TEXT})
     snap["injection_suspected"] = bool(_INJECTION_MARKERS.search(snap.get("text") or ""))
     return snap
+
+
+_VERIFY_URL = re.compile(
+    r"checkpoint|/ap/cvf|/ap/mfa|challenge|captcha|verify|verification|otp|two-?step|2fa|تحقق", re.I)
+_LOGIN_URL = re.compile(r"sign.?in|log.?in|/ap/signin|auth(?!or)|تسجيل الدخول", re.I)
+_USER_NAME = re.compile(r"email|login|username|user", re.I)
+_OTP_NAME = re.compile(r"otp|captcha|one-?time|verification|2fa|mfa", re.I)
+_TEXTY_TYPES = {"", "text", "email", "tel"}
+
+
+def classify_page(snap: dict) -> str:
+    """"verify" | "login" | "" from URL path + title + input hints. Conservative:
+    a login page needs a password field, or a user-ish input AND a sign-in looking URL/title."""
+    from urllib.parse import urlsplit
+    url = str(snap.get("url") or "")
+    try:
+        path = urlsplit(url).path or ""
+    except Exception:  # noqa: BLE001
+        path = ""
+    title = str(snap.get("title") or "")
+    els = [e for e in (snap.get("elements") or []) if e.get("tag") == "input"]
+    if _VERIFY_URL.search(path) or _VERIFY_URL.search(title):
+        return "verify"
+    for e in els:
+        if (e.get("ac") or "").lower() == "one-time-code" or _OTP_NAME.search(e.get("nm") or ""):
+            return "verify"
+    if any(e.get("type") == "password" for e in els):
+        return "login"
+    if _LOGIN_URL.search(path) or _LOGIN_URL.search(title):
+        for e in els:
+            if (e.get("type") or "") in _TEXTY_TYPES and not e.get("disabled") and (
+                    e.get("type") == "email" or (e.get("ac") or "").lower() == "username"
+                    or _USER_NAME.search(e.get("nm") or "")):
+                return "login"
+    return ""
 
 
 def render_for_model(snap: dict) -> str:

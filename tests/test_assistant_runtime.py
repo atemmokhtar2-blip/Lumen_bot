@@ -142,3 +142,88 @@ def test_ask_user_on_login_wall_becomes_needs_login(monkeypatch):
     seq = iter([{"tool": "ask_user", "args": {"question": "سجل دخول في المتصفح المفتوح"}}])
     r = rt.run_task("g", 1, decide_fn=lambda m, u: next(seq), browser=B())
     assert r.status == "needs_login" and r.message == "amazon.com"
+
+
+# ---- login / verification walls (fake browser, no Chromium) ----
+class _FB:
+    def __init__(self, snap):
+        self.snap, self.closed, self.dispatched = snap, False, []
+    def open_session(self, uid): return {"ok": True, "session_id": "s"}
+    def manager(self):
+        fb = self
+        class M:
+            def get(s, sid):
+                class S: pre_activate = None
+                S.last_snapshot = fb.snap
+                return S()
+        return M()
+    def snapshot(self, sid): return {"ok": True, "snapshot": self.snap}
+    def screenshot(self, sid, *a, **k): return {"ok": True, "path": "/tmp/x.png"}
+    def type(self, *a, **k): self.dispatched.append("type"); return {"ok": True}
+    def fill_ref(self, *a, **k): self.dispatched.append("type"); return {"ok": True}
+    def click(self, *a, **k): self.dispatched.append("click"); return {"ok": True}
+    def close_session(self, sid): self.closed = True
+
+
+def _run(snap, tool, monkeypatch, saved=False, args=None):
+    from lumen.engine.services.assistant_runtime import runtime as rt
+    monkeypatch.setattr("lumen.platform.site_vault.resolve_site_login", lambda *a, **k: ({"u": 1} if saved else None))
+    monkeypatch.setattr("lumen.platform.site_vault.has_grant", lambda *a, **k: saved)
+    b = _FB(snap)
+    seq = iter([{"tool": tool, "args": args or {"ref": "e1", "text": "a@b.com"}}, {"tool": "finish", "args": {"summary": "ok"}, "finish": True}])
+    r = rt.run_task("g", 1, decide_fn=lambda m, u: next(seq), browser=b)
+    return r, b
+
+
+_EMAIL_FIRST = {"url": "https://www.amazon.com/ap/signin", "title": "Sign in", "elements": [
+    {"ref": "e1", "tag": "input", "type": "email", "nm": "email", "ac": "username"}]}
+
+
+def test_email_first_login_wall_stops_before_typing(monkeypatch):
+    r, b = _run(_EMAIL_FIRST, "browser_type", monkeypatch)
+    assert r.status == "needs_login" and r.message == "amazon.com" and b.dispatched == [] and b.closed
+
+
+def test_login_wall_also_before_click(monkeypatch):
+    r, b = _run(_EMAIL_FIRST, "browser_click", monkeypatch, args={"ref": "e1"})
+    assert r.status == "needs_login" and b.dispatched == []
+
+
+def test_newsletter_box_on_normal_page_does_not_trip(monkeypatch):
+    snap = {"url": "https://example.com/blog", "title": "Blog", "elements": [
+        {"ref": "e1", "tag": "input", "type": "email", "nm": "email"}]}
+    r, b = _run(snap, "browser_type", monkeypatch)
+    assert r.status == "done"
+
+
+def test_saved_login_and_grant_does_not_trip(monkeypatch):
+    r, b = _run(_EMAIL_FIRST, "browser_type", monkeypatch, saved=True)
+    assert r.status == "done"
+
+
+@pytest.mark.parametrize("url,title,els", [
+    ("https://www.amazon.com/checkpoint/continue", "Amazon", []),
+    ("https://www.amazon.com/ap/cvf/request", "x", []),
+    ("https://site.com/a", "Security challenge", []),
+    ("https://site.com/a", "Hi", [{"ref": "e1", "tag": "input", "type": "text", "ac": "one-time-code"}]),
+    ("https://site.com/a", "Hi", [{"ref": "e1", "tag": "input", "type": "text", "nm": "captcha_answer"}]),
+])
+def test_verification_wall(monkeypatch, url, title, els):
+    r, b = _run({"url": url, "title": title, "elements": els}, "browser_snapshot", monkeypatch, args={})
+    assert r.status == "needs_user_verification" and r.screenshots == ["/tmp/x.png"] and b.closed
+
+
+def test_verification_message_arabic():
+    import asyncio
+    from lumen.bot.assistant_bridge import _render
+    from lumen.engine.services.assistant_runtime.runtime import TaskResult
+    t = asyncio.run(_render(TaskResult("needs_user_verification", "amazon.com"), 1))
+    assert "تحقق إضافي" in t and "amazon.com" in t
+
+
+def test_task_end_log_line(monkeypatch, caplog):
+    import logging
+    with caplog.at_level(logging.INFO):
+        _run(_EMAIL_FIRST, "browser_type", monkeypatch)
+    assert any(re.search(r"assistant task:\s*status=needs_login message=amazon.com steps=1 llm_calls=1 trace=-", m)
+               for m in caplog.messages)

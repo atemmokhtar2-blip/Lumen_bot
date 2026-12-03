@@ -127,6 +127,9 @@ async def _render(res, uid: int) -> str:
         return f"محتاج منك: {res.message}"
     if s == "needs_login":
         return await asyncio.to_thread(_login_link_text, uid, res.message)
+    if s == "needs_user_verification":
+        return (f"موقع {res.message} بيطلب تحقق إضافي (رمز 2FA أو كابتشا أو فحص أمان)، وده لسه مش مدعوم في المساعد، "
+                "فوقفت المهمة بدل ما أكمل غلط. مرفق لقطة من الصفحة.")
     if s == "needs_approval":
         return await asyncio.to_thread(_park_for_approval, uid, res)
     if s == "busy":
