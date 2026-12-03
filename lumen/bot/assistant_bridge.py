@@ -109,7 +109,16 @@ async def _render(res, uid: int) -> str:
     if s == "busy":
         return "المتصفح مشغول دلوقتي، جرب بعد شوية."
     if s == "budget":
-        return "المهمة خدت وقت أو خطوات أكتر من الحد المسموح، وقفتها."
+        why = {"llm_call_cap": "وصلت للحد الأقصى لاستدعاءات الذكاء الاصطناعي للمهمة الواحدة",
+               "time_budget_exceeded": "المهمة خدت وقت أطول من المسموح",
+               }.get(res.message, f"وصلت للحد الأقصى للخطوات ({res.steps})")
+        done = "، ".join(res.trace[-6:]) or "لسه ما بدأتش خطوات فعلية"
+        return (f"وقفت لأن {why}.\nاللي عملته: {done}.\n"
+                "الباقي: أكمل من اللي وصلت له بإرسال المهمة تاني بتفاصيل أدق أو مقسمة لخطوات أصغر.")
+    if s == "failed" and res.message == "llm_exhausted":
+        return ("مزودات الذكاء الاصطناعي كلها مضغوطة دلوقتي (حد الاستخدام). "
+                + (f"اللي عملته: {'، '.join(res.trace[-6:])}. " if res.trace else "")
+                + "جرب تاني بعد دقيقة.")
     return f"ماقدرتش أكمل ({res.message})."
 
 

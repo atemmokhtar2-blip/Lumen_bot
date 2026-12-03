@@ -25,12 +25,12 @@ class TaskResult:
     approval: dict | None = None     # guard summary when status == needs_approval
     steps: int = 0
     session_id: str = ""
+    trace: list[str] = field(default_factory=list)   # what was done, for the budget message
 
 
 def _decide(messages: list[dict], user_id: int) -> dict:
-    from lumen.engine.services.cline_runtime.agent_brain import decide, use_toolset
-    with use_toolset(set(ASSISTANT_TOOLS), SCHEMA_HINT):
-        return decide(messages, task="build", user_id=user_id, history_keep=12, prompt_max_chars=14000)
+    from .llm import decide_with_failover
+    return decide_with_failover(messages, user_id, schema_hint=SCHEMA_HINT, tools=set(ASSISTANT_TOOLS))
 
 
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:
@@ -54,6 +54,9 @@ def run_task(
     if browser is None:
         from lumen.engine.services import browser_use as browser  # type: ignore[no-redef]
     max_steps = max_steps or _env_int("ASSISTANT_MAX_STEPS", 14, 3, 40)
+    max_calls = _env_int("ASSISTANT_MAX_LLM_CALLS", 24, 4, 80)   # provider calls, incl. failovers
+    llm_calls = 0
+    trace: list[str] = []
     budget = time_budget or float(_env_int("ASSISTANT_TIME_BUDGET_SEC", 240, 30, 900))
     started = time.time()
     uid = int(user_id)
@@ -82,9 +85,18 @@ def run_task(
     try:
         for step in range(1, max_steps + 1):
             if time.time() - started > budget:
-                result = TaskResult("budget", "time_budget_exceeded", steps=step - 1, session_id=sid)
+                result = TaskResult("budget", "time_budget_exceeded", steps=step - 1, session_id=sid, trace=trace)
+                break
+            if llm_calls >= max_calls:
+                result = TaskResult("budget", "llm_call_cap", steps=step - 1, session_id=sid,
+                                    screenshots=result.screenshots, trace=trace)
                 break
             d = decide_fn(messages, uid)
+            llm_calls += int(d.get("llm_calls") or 1)
+            if d.get("error") == "llm_exhausted":
+                result = TaskResult("failed", "llm_exhausted", steps=step - 1, session_id=sid,
+                                    screenshots=result.screenshots, trace=trace)
+                break
             tool = d.get("tool")
             args = d.get("args") if isinstance(d.get("args"), dict) else {}
             result.steps = step
@@ -112,6 +124,7 @@ def run_task(
                     on_progress(f"{tool}")
                 except Exception:  # noqa: BLE001
                     pass
+            trace.append(tool + (f" {str(args.get('url'))[:80]}" if tool == "browser_open" else ""))
             obs = _dispatch(browser, sid, uid, tool, args, result)
             if tool == "browser_snapshot" and not obs.get("login"):
                 wall = _login_wall(browser, sid, uid)
@@ -129,7 +142,7 @@ def run_task(
             messages.append({"role": "tool", "tool_name": tool, "content": obs.get("text", "")[:3000]})
         else:
             result = TaskResult("budget", "max_steps_reached", steps=max_steps, session_id=sid,
-                                screenshots=result.screenshots)
+                                screenshots=result.screenshots, trace=trace)
     finally:
         keep_open = result.status == "needs_approval"
         if not keep_open:
