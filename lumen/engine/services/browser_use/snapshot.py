@@ -43,7 +43,7 @@ _JS = r"""
       if (type) info.type = type;
       const ident = [e.name, e.id, e.getAttribute('autocomplete'), e.getAttribute('placeholder'), e.getAttribute('aria-label')].join(' ');
       if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        const sensitive = type === 'password' || SENSITIVE_NAME.test(ident) || (e.getAttribute('autocomplete') || '').startsWith('cc-');
+        const sensitive = e.hasAttribute('data-lvault') || type === 'password' || SENSITIVE_NAME.test(ident) || (e.getAttribute('autocomplete') || '').startsWith('cc-');
         info.sensitive = sensitive;
         if (sensitive) { info.has_value = !!e.value; }
         else if (type === 'checkbox' || type === 'radio') { info.checked = !!e.checked; }

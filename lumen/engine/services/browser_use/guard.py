@@ -46,7 +46,7 @@ def classify(element: dict, page_url: str = "", page_text: str = "") -> str:
 def visible_amount(page_text: str) -> str:
     """Largest-looking total near total/amount words, else the last amount on the page."""
     text = page_text or ""
-    for m in re.finditer(r"(total|amount due|grand total|الإجمالي|المجموع|الاجمالي)[^\n]{0,40}", text, re.I):
+    for m in re.finditer(r"((?<![a-z])total|amount due|grand total|الإجمالي|المجموع|الاجمالي)[^\n]{0,40}", text, re.I):
         a = _AMOUNT.search(m.group(0))
         if a:
             return a.group(1).strip()

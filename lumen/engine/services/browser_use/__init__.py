@@ -42,11 +42,19 @@ def manager() -> BrowserManager:
         return _mgr
 
 
+def _approval_exc():
+    from .guard import ApprovalRequired
+    return ApprovalRequired
+
+
 def _call(coro: Any, timeout: float = 60.0) -> dict:
     try:
         return host.run(coro, timeout)
     except BrowserError as exc:
         return {"ok": False, "error": exc.code, "detail": str(exc)[:200]}
+    except _approval_exc() as exc:
+        return {"ok": False, "error": "approval_required",
+                "approval": {"kind": exc.kind, **exc.summary}}
     except TimeoutError:
         return {"ok": False, "error": "browser_timeout"}
     except Exception as exc:  # noqa: BLE001

@@ -48,7 +48,9 @@ async def vault_fill(mgr: Any, session_id: str, user_id: int,
             if kind == "username" and is_pw:
                 return {"ok": False, "error": "username_ref_is_password_field"}
             value = login.password if kind == "password" else login.username
-            await mgr._locator(s, ref).fill(value, timeout=8000)
+            loc = mgr._locator(s, ref)
+            await loc.fill(value, timeout=8000)
+            await loc.evaluate("e => e.setAttribute('data-lvault', '1')")  # value hidden from snapshots
             filled.append(kind)
     finally:
         del login
