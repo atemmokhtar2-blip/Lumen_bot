@@ -35,6 +35,18 @@ def _const_eq(a: str, b: str) -> bool:
         return False
 
 
+def _internal_instance(instance_id: str):
+    """Load authoritative host metadata for webhook authentication/delivery."""
+    try:
+        from lumen.engine.services.hosting import get_hosting_service
+        from lumen.bot.config import OUTPUT_DIR
+
+        return get_hosting_service(OUTPUT_DIR).get_internal(instance_id)
+    except Exception:
+        logger.exception("host webhook internal registry lookup failed")
+        return None
+
+
 def _secret_ok(request: web.Request, instance_id: str) -> bool:
     """Verify X-Telegram-Bot-Api-Secret-Token (Bot API secret_token).
 
@@ -45,17 +57,13 @@ def _secret_ok(request: web.Request, instance_id: str) -> bool:
     expected = (os.environ.get("TBE_HOST_WEBHOOK_SECRET") or "").strip()
     if expected:
         return bool(header) and _const_eq(header, expected)
-    # Per-instance secret from Redis
-    try:
-        from lumen.engine.services.hosting.redis_state import get_instance
-
-        inst = get_instance(instance_id) or {}
-        inst_secret = str((inst.get("last_diagnosis") or {}).get("webhook_secret") or "")
+    # Per-instance secret is read from the authoritative registry. Tenant
+    # instances intentionally do not exist in the flat Telegram Redis keys.
+    inst = _internal_instance(instance_id)
+    if inst is not None:
+        inst_secret = str((getattr(inst, "last_diagnosis", None) or {}).get("webhook_secret") or "")
         if inst_secret:
             return bool(header) and _const_eq(header, inst_secret)
-    except Exception:
-        logger.exception("host webhook per-instance secret lookup failed")
-        return False
     # No secret configured → refuse outside explicit dev environments
     env = (os.environ.get("ENVIRONMENT") or os.environ.get("TBE_ENV") or "").lower()
     if env in {"dev", "development", "local", "test"}:
@@ -72,29 +80,8 @@ async def telegram_host_webhook(request: web.Request) -> web.Response:
         logger.warning("host webhook secret failed instance=%s", instance_id)
         raise web.HTTPForbidden()
 
-    inst = None
-    try:
-        from lumen.engine.services.hosting.redis_state import get_instance
-
-        inst = get_instance(instance_id)
-    except Exception:
-        inst = None
-    if not inst or str((inst or {}).get("status") or "") != "running":
-        # Fallback: control-plane HostingService registry
-        try:
-            from lumen.engine.services.hosting import get_hosting_service
-            from lumen.bot.config import OUTPUT_DIR
-
-            live = get_hosting_service(OUTPUT_DIR).get(instance_id)
-            if live is not None and str(getattr(live, "status", "") or "") == "running":
-                inst = {
-                    "instance_id": live.instance_id,
-                    "status": live.status,
-                    "last_diagnosis": dict(getattr(live, "last_diagnosis", None) or {}),
-                }
-        except Exception:
-            pass
-    if not inst or str(inst.get("status") or "") != "running":
+    live = _internal_instance(instance_id)
+    if live is None or str(getattr(live, "status", "") or "") != "running":
         return web.json_response({"ok": True, "ignored": "not_running"})
 
     try:
