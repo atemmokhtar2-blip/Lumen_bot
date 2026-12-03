@@ -339,6 +339,15 @@ def main() -> None:
         "no",
         "off",
     }
+    if (os.getenv("ASSISTANT_ENABLED") or "0").strip().lower() in {"1", "true", "yes", "on"}:
+        try:
+            from lumen.engine.services.browser_use import is_playwright_available
+            if not is_playwright_available():
+                logger.error("ASSISTANT_ENABLED=1 but Chromium is not installed; assistant tasks will fail")
+            else:
+                logger.info("assistant enabled (chromium present)")
+        except Exception:
+            logger.exception("assistant startup check failed")
     api_death = threading.Event()
     api_proc = None
     if enable_api:
@@ -393,11 +402,24 @@ def main() -> None:
         threading.Thread(
             target=_watch_api_worker, daemon=True, name="b2b-api-watchdog"
         ).start()
+    elif (os.getenv("ASSISTANT_ENABLED") or "0").strip().lower() in {"1", "true", "yes", "on"}:
+        # Assistant on, B2B API off: serve only health + the one-time site-login form.
+        def _login_srv() -> None:
+            try:
+                from lumen.api.login_server import serve_forever
+                serve_forever(PORT)
+            except Exception:
+                logger.exception("login server failed; falling back to health server")
+                start_health_server(PORT)
+        threading.Thread(target=_login_srv, daemon=True, name="login-server").start()
     else:
         threading.Thread(target=start_health_server, args=(PORT,), daemon=True).start()
 
     def _wire(application: Application) -> None:
         application.add_handler(CommandHandler("start", start_cmd))
+        from lumen.bot import assistant_bridge as _ab
+        application.add_handler(CommandHandler("do", _ab.cmd_do))
+        application.add_handler(CommandHandler("forget", _ab.cmd_forget))
         application.add_handler(CommandHandler("referral", referral_cmd))
         application.add_handler(CommandHandler("referral_stats", referral_stats_cmd))
         application.add_handler(CommandHandler("help", help_cmd))

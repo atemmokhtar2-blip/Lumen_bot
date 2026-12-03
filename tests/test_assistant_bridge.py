@@ -1,0 +1,76 @@
+import asyncio
+import pytest
+from lumen.bot import assistant_bridge as ab
+from lumen.engine.services.assistant_runtime import runtime as rt
+from lumen.platform.site_vault import links
+
+
+def test_parse_trigger():
+    assert ab.parse_trigger("/do افتح موقع") == "افتح موقع"
+    assert ab.parse_trigger("نفذ: افتح x.com") == "افتح x.com"
+    assert ab.parse_trigger("/do@MyBot hi") == "hi"
+    assert ab.parse_trigger("hello نفذ") is None
+    assert ab.parse_trigger("/dont") is None
+
+
+def test_disabled_and_allowlist(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_ENABLED", raising=False)
+    assert not ab.enabled()
+    monkeypatch.setenv("ASSISTANT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_USER_IDS", "5, 7")
+    assert ab.enabled() and ab.user_allowed(7) and not ab.user_allowed(8)
+
+
+class _Msg:
+    def __init__(self): self.out = []; self.photos = 0
+    async def reply_text(self, t): self.out.append(t)
+    async def reply_photo(self, f): self.photos += 1
+
+
+class _U:
+    def __init__(self, uid, text=""):
+        self.effective_message = _Msg(); self.effective_message.text = text
+        class X: id = uid
+        self.effective_user = X()
+
+
+def test_disabled_not_consumed(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_ENABLED", raising=False)
+    u = _U(1)
+    assert asyncio.run(ab.handle_task(u, None, "x")) is False
+
+
+def test_needs_login_sends_link(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_USER_IDS", "1")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
+    links.set_store(links.MemoryLinks())
+    monkeypatch.setattr("lumen.engine.services.assistant_runtime.run_task",
+                        lambda goal, uid, **k: rt.TaskResult("needs_login", "shop.example.com"))
+    u = _U(1)
+    assert asyncio.run(ab.handle_task(u, None, "اشتري")) is True
+    txt = u.effective_message.out[-1]
+    assert "https://example.test/v1/site-login/" in txt and "shop.example.com" in txt
+
+
+def test_runtime_needs_login_on_missing_credentials():
+    class B:
+        def open_session(self, uid): return {"ok": True, "session_id": "s"}
+        def manager(self):
+            class M:
+                def get(s, sid):
+                    class S: pre_activate = None
+                    return S()
+            return M()
+        def vault_fill(self, sid, uid, a, b): return {"ok": False, "error": "no_saved_login", "host": "a.com"}
+        def close_session(self, sid): self.closed = True
+    seq = iter([{"tool": "vault_fill", "args": {"username_ref": "e1", "password_ref": "e2"}}])
+    r = rt.run_task("g", 1, decide_fn=lambda m, u: next(seq), browser=B())
+    assert r.status == "needs_login" and r.message == "a.com"
+
+
+def test_login_server_routes():
+    from lumen.api.login_server import create_login_app
+    paths = {r.resource.canonical for r in create_login_app().router.routes() if r.resource}
+    assert "/v1/site-login/{token}" in paths and "/health" in paths
+    assert not any("generate" in p or "billing" in p for p in paths)

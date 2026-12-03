@@ -144,6 +144,37 @@ ALLOWED_TOOLS = {
     "hybrid_search",
 }
 
+# Optional per-call tool set (assistant loop). Unset => the coding-agent behaviour
+# is byte-for-byte unchanged. Scoped with ``use_toolset`` (ContextVar, thread-safe).
+import contextvars as _cv
+
+_TOOLSET: "_cv.ContextVar[dict | None]" = _cv.ContextVar("agent_brain_toolset", default=None)
+
+
+class use_toolset:
+    """``with use_toolset(allowed={...}, schema_hint='...'):`` around ``decide``."""
+
+    def __init__(self, allowed: set[str], schema_hint: str, *, cache: bool = False) -> None:
+        self._v = {"allowed": frozenset(allowed), "hint": schema_hint, "cache": cache}
+
+    def __enter__(self):
+        self._tok = _TOOLSET.set(self._v)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        _TOOLSET.reset(self._tok)
+
+
+def _allowed_tools():
+    ts = _TOOLSET.get()
+    return ts["allowed"] if ts else ALLOWED_TOOLS
+
+
+def _schema_hint() -> str:
+    ts = _TOOLSET.get()
+    return ts["hint"] if ts else _JSON_SCHEMA_HINT
+
+
 _JSON_SCHEMA_HINT = (
     "Respond with ONE JSON object only (no markdown fences). Schema:\n"
     '{"thought": "short plan", '
@@ -253,7 +284,7 @@ def _normalize_decision(obj: dict[str, Any] | None, raw_text: str) -> dict[str, 
     if isinstance(tool, dict):
         tool = tool.get("name")
     tool_s = str(tool or "").strip()
-    if tool_s and tool_s not in ALLOWED_TOOLS:
+    if tool_s and tool_s not in _allowed_tools():
         tool_s = ""
     args = obj.get("args") or obj.get("tool_args") or obj.get("input") or {}
     if not isinstance(args, dict):
@@ -363,7 +394,7 @@ def _call_gemini(system: str, user: str, model_id: str) -> str:
     if not models:
         raise RuntimeError("gemini_model_id_missing")
 
-    prompt = f"{system}\n\n---\n\n{user}\n\n{_JSON_SCHEMA_HINT}"
+    prompt = f"{system}\n\n---\n\n{user}\n\n{_schema_hint()}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -443,7 +474,7 @@ def _call_xai(system: str, user: str, model_id: str) -> str:
         "temperature": 0.15,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"},
+            {"role": "user", "content": f"{user}\n\n{_schema_hint()}"},
         ],
     }
     resp = requests.post(
@@ -495,7 +526,7 @@ def _call_groq(system: str, user: str, model_id: str) -> str:
     )
     base_messages = [
         {"role": "system", "content": anti + "\n\n" + system},
-        {"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"},
+        {"role": "user", "content": f"{user}\n\n{_schema_hint()}"},
     ]
 
     last_error = ""
@@ -677,7 +708,7 @@ def _call_qwen(system: str, user: str, model_id: str, base_url: str | None = Non
     )
     messages = [
         {"role": "system", "content": anti + "\n\n" + system},
-        {"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"},
+        {"role": "user", "content": f"{user}\n\n{_schema_hint()}"},
     ]
     last_error = ""
     tried: set[str] = set()
@@ -780,7 +811,7 @@ def _call_ollama(system: str, user: str, model_id: str, base_url: str | None) ->
             "stream": False,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"},
+                {"role": "user", "content": f"{user}\n\n{_schema_hint()}"},
             ],
         },
         timeout=_timeout(),
@@ -831,7 +862,7 @@ def _call_llamacpp(system: str, user: str, model_id: str, base_url: str | None) 
         user_body = "/no_think\n" + user
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": f"{user_body}\n\n{_JSON_SCHEMA_HINT}"},
+        {"role": "user", "content": f"{user_body}\n\n{_schema_hint()}"},
     ]
     payload = {
         "model": model,
@@ -886,7 +917,7 @@ def _call_openai_compat(
         "model": model_id,
         "messages": [
             {"role": "system", "content": anti + "\n\n" + system},
-            {"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"},
+            {"role": "user", "content": f"{user}\n\n{_schema_hint()}"},
         ],
         "temperature": 0.2,
     }
@@ -920,7 +951,7 @@ def _call_anthropic(system: str, user: str, model_id: str, api_key: str) -> str:
             "model": model_id,
             "max_tokens": 4096,
             "system": system,
-            "messages": [{"role": "user", "content": f"{user}\n\n{_JSON_SCHEMA_HINT}"}],
+            "messages": [{"role": "user", "content": f"{user}\n\n{_schema_hint()}"}],
         },
         timeout=float(os.getenv("CLINE_LLM_TIMEOUT") or "90"),
     )
@@ -1080,7 +1111,7 @@ def _invoke_choice(choice: ModelChoice, system: str, user: str, *, task: str = "
             "Return ONE JSON object for our custom tools only."
         )
         sys_f = anti + "\n\n" + (system or "")
-        user_f = f"{user}\n\n{_JSON_SCHEMA_HINT}"
+        user_f = f"{user}\n\n{_schema_hint()}"
         out = chat_completions(
             system=sys_f,
             user=user_f,
@@ -1175,6 +1206,9 @@ def decide(
 
     # Phase A: optional decision cache for identical prompts (cost control)
     cache_on = (os.getenv("CLINE_DECISION_CACHE") or "1").strip().lower() in {"1", "true", "yes", "on"}
+    _ts = _TOOLSET.get()
+    if _ts is not None and not _ts.get("cache"):
+        cache_on = False  # assistant decisions depend on live page state
     cache_payload = {
         "provider": choice.provider,
         "model": choice.model_id,
@@ -1336,4 +1370,4 @@ def decide(
 
 
 
-__all__ = ["ALLOWED_TOOLS", "decide"]
+__all__ = ["ALLOWED_TOOLS", "decide", "use_toolset"]

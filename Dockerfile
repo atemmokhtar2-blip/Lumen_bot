@@ -57,6 +57,15 @@ RUN rm -rf /usr/local/lib/python3.12/site-packages/pip \
            /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
     && /usr/local/bin/python3.12 -c "import importlib.util; assert importlib.util.find_spec('pip') is None"
 
+# Assistant browser: Chromium headless shell + its system libs (Debian 13 supported by
+# Playwright). Non-fatal: if this layer fails the bot still builds and the assistant
+# reports "browser_unavailable" (ASSISTANT_ENABLED stays off by default).
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN ( /usr/local/bin/python3.12 -m playwright install --with-deps --only-shell chromium \
+      && chmod -R a+rX /ms-playwright ) \
+    || echo "WARN: chromium install failed; assistant browser disabled" ; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*
+
 # No runtime feature needs setuid/setgid helpers; remove these privilege paths.
 RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && test -z "$(find / -xdev -type f -perm /6000 -print -quit)" \

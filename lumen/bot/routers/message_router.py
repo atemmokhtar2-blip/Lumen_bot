@@ -289,6 +289,21 @@ async def _handle_message_body(
     except Exception:
         logger.exception("platform_status complaint handler failed")
 
+    # Assistant (browser tasks): "/do <task>" or "نفذ: <task>" -- off unless ASSISTANT_ENABLED=1
+    try:
+        from .. import assistant_bridge as _ab
+        if _ab.enabled():
+            if user is not None and await _ab.handle_confirmation(update, context, request):
+                await _clear_thinking()
+                return
+            _task = _ab.parse_trigger(request)
+            if _task is not None and user is not None:
+                await _clear_thinking()
+                if await _ab.handle_task(update, context, _task):
+                    return
+    except Exception:
+        logger.exception("assistant bridge failed")
+
     # Multi-agent HITL (Phase D): تأكيد/رفض <id> [<token>]
     try:
         from ..multi_agent_bridge import try_handle_hitl_message
