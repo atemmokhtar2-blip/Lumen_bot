@@ -1,0 +1,57 @@
+name: branch-cleanup
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Delete approved branches
+        run: |
+          set +e
+          cat > /tmp/branches.txt <<'BRANCHES'
+chore/remove-dead-modules
+dependabot/docker/python-3.15-slim-trixie
+dependabot/github_actions/actions/upload-artifact-7
+dependabot/github_actions/anchore/scan-action-7
+dependabot/github_actions/github/codeql-action-4
+dependabot/github_actions/ossf/scorecard-action-2.4.4
+dependabot/github_actions/sigstore/cosign-installer-4.1.2
+dependabot/pip/aiohttp-3.14.4
+dependabot/pip/alembic-1.19.1
+dependabot/pip/opentelemetry-api-1.44.0
+dependabot/pip/opentelemetry-exporter-otlp-proto-http-1.44.0
+dependabot/pip/opentelemetry-sdk-1.44.0
+dependabot/pip/pip-patch-046a004564
+dependabot/pip/prometheus-client-0.26.0
+feature/lumen-final-state-validation
+feature/lumen-hardened-hitl-tests
+feature/lumen-postgres-durable-state
+feature/lumen-principal-isolation
+feature/lumen-principal-isolation-final
+feature/lumen-principal-isolation-verified
+feature/lumen-production-state-hardening
+feature/lumen-required-integration-gates
+feature/lumen-safe-temporal-routing
+feature/lumen-task-engine-v1
+feature/lumen-tenant-principal-isolation-final
+feature/lumen-tenant-principal-isolation-verified
+fix/ci-security-failures
+fix/hitl-tests-3tuple-package-paths
+fix/post-merge-security
+fix/security-ci-failures
+fix/telegram-ux-5-weaknesses
+hardening/hitl-approval-integrity
+security-deps-remediation
+security-hardening-v1
+security-isolation-v2-remediation
+BRANCHES
+          while read -r b; do
+            [ -z "$b" ] && continue
+            if git push origin --delete "$b"; then echo "OK $b"; else echo "FAILED $b"; fi
+          done < /tmp/branches.txt
+          echo "cleanup finished"
