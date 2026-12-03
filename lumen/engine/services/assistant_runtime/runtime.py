@@ -99,6 +99,11 @@ def run_task(
                                     screenshots=result.screenshots)
                 break
             if tool == "ask_user":
+                wall = _login_wall(browser, sid, uid, fresh=True)
+                if wall:  # the model is about to ask him to log in himself: send the secure link instead
+                    result = TaskResult("needs_login", wall, steps=step, session_id=sid,
+                                        screenshots=result.screenshots)
+                    break
                 result = TaskResult("asked", str(args.get("question") or "")[:800], steps=step, session_id=sid,
                                     screenshots=result.screenshots)
                 break
@@ -108,6 +113,10 @@ def run_task(
                 except Exception:  # noqa: BLE001
                     pass
             obs = _dispatch(browser, sid, uid, tool, args, result)
+            if tool == "browser_snapshot" and not obs.get("login"):
+                wall = _login_wall(browser, sid, uid)
+                if wall:
+                    obs = {"login": wall}
             if obs.get("login"):
                 result = TaskResult("needs_login", str(obs["login"]), steps=step, session_id=sid,
                                     screenshots=result.screenshots)
@@ -126,6 +135,32 @@ def run_task(
         if not keep_open:
             browser.close_session(sid)
     return result
+
+
+def _login_wall(browser: Any, sid: str, uid: int, *, fresh: bool = False) -> str:
+    """Host of the page when it shows a password field and we hold no usable saved login, else ''.
+
+    Server-side so it does not depend on the model choosing the right tool.
+    """
+    try:
+        if fresh:
+            r = browser.snapshot(sid)
+            snap = r.get("snapshot") if isinstance(r, dict) else {}
+        else:
+            snap = browser.manager().get(sid).last_snapshot or {}
+        if not isinstance(snap, dict) or not any(
+                e.get("type") == "password" for e in (snap.get("elements") or [])):
+            return ""
+        from lumen.platform.site_vault import has_grant, normalize_host, resolve_site_login
+        url = str(snap.get("url") or "")
+        host = normalize_host(url)
+        if not host or not url.startswith("https://"):
+            return ""
+        if resolve_site_login(uid, url) is not None and has_grant(uid, host):
+            return ""  # the model can vault_fill this one
+        return host
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _dispatch(browser: Any, sid: str, uid: int, tool: str, args: dict, result: TaskResult) -> dict:

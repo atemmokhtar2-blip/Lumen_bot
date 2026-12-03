@@ -112,3 +112,26 @@ def test_forgiving_trigger(text, task):
 @pytest.mark.parametrize("text", ["do you know the time", "نفذت المهمة", "hello do/ x", "/dont x", "done: x", "ندفذ x"])
 def test_trigger_non_matches(text):
     assert ab.parse_trigger(text) is None
+
+
+def test_login_message_has_link_expiry_and_resume(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_USER_IDS", "1")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
+    links.set_store(links.MemoryLinks())
+    ab._RESUME.clear()
+    calls = []
+    def fake(goal, uid, **k):
+        calls.append(goal)
+        return rt.TaskResult("needs_login", "www.amazon.com") if len(calls) == 1 else rt.TaskResult("done", "خلصت")
+    monkeypatch.setattr("lumen.engine.services.assistant_runtime.run_task", fake)
+    u = _U(1)
+    asyncio.run(ab.handle_task(u, None, "هات طلباتي"))
+    txt = u.effective_message.out[-1]
+    assert "https://example.test/v1/site-login/" in txt and "15 دقيقة" in txt and "تم" in txt
+    assert "نافذة" not in txt and "المتصفح المفتوح" not in txt
+    # unrelated text does not resume; "تم" does and re-runs the same goal
+    assert asyncio.run(ab.handle_resume(_U(1), None, "اهلا")) is False
+    u2 = _U(1)
+    assert asyncio.run(ab.handle_resume(u2, None, "تم")) is True
+    assert calls == ["هات طلباتي", "هات طلباتي"] and u2.effective_message.out[-1] == "خلصت"

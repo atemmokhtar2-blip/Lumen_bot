@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 
 logger = logging.getLogger("lumen.assistant.bot")
 
@@ -83,6 +84,8 @@ async def handle_task(update, context, task: str) -> bool:
         logger.exception("assistant run_task crashed")
         await _reply(message, "حصلت مشكلة داخلية في المساعد. جرب تاني.")
         return True
+    if res.status == "needs_login":
+        _RESUME[uid] = {"goal": task, "at": time.time()}
     for path in res.screenshots[-3:]:
         try:
             with open(path, "rb") as fh:
@@ -119,8 +122,9 @@ def _login_link_text(uid: int, host: str) -> str:
         logger.warning("link creation failed: %s", type(exc).__name__)
         return f"محتاج حسابك على {host} بس مقدرتش أعمل لينك الدخول (PUBLIC_BASE_URL مش مضبوط)."
     return (
-        f"محتاج تسجيل دخول على {host}.\nافتح اللينك ده واكتب اليوزر والباسورد هناك (مرة واحدة، صالح 15 دقيقة):\n{url}\n"
-        "لا تكتب الباسورد هنا في الشات. بعد ما تحفظه ابعتلي المهمة تاني."
+        f"محتاج تسجيل دخول على موقع {host}.\n"
+        f"افتح الرابط ده، واكتب اليوزر والباسورد هناك (الرابط يشتغل مرة واحدة وينتهي بعد 15 دقيقة):\n{url}\n"
+        "الباسورد بيتحفظ مشفر ومش بيظهر لي ولا في الشات. وبعد ما تخلص ابعت لي «تم» وأكمل المهمة."
     )
 
 
@@ -241,3 +245,28 @@ def _resolve(uid: int, p: dict, verb: str) -> tuple[str, list[str]]:
     if not r.get("ok"):
         return f"حاولت أنفذ بس فشلت ({r.get('error')}).", paths
     return "اتنفذت الضغطة المعتمدة. راجع الصورة. لو فيه خطوات تانية ابعت مهمة جديدة.", paths
+
+
+# ---------------------------------------------------------------- resume after the login link
+_RESUME: dict[int, dict] = {}
+_RESUME_TTL = 30 * 60
+_DONE_WORDS = {"تم", "تمت", "خلصت", "خلص", "done", "تم الحفظ", "حفظت"}
+
+
+async def handle_resume(update, context, text: str) -> bool:
+    """User replied "تم" after saving the login: re-run the task he asked for."""
+    user = update.effective_user
+    if not enabled() or not user:
+        return False
+    uid = int(user.id)
+    pend = _RESUME.get(uid)
+    if not pend:
+        return False
+    if (text or "").translate(_INVISIBLE).strip().strip("!.،") .lower() not in _DONE_WORDS:
+        return False
+    _RESUME.pop(uid, None)
+    if time.time() - pend["at"] > _RESUME_TTL:
+        await _reply(update.effective_message, "المهمة القديمة انتهت، ابعتها من جديد.")
+        return True
+    logger.info("assistant: resuming task for uid=%s after login", uid)
+    return await handle_task(update, context, pend["goal"])
