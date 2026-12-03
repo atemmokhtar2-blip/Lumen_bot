@@ -246,10 +246,16 @@ class BrowserManager:
                 return e
         raise BrowserError("stale_ref", ref)
 
-    async def click_ref(self, session_id: str, ref: str) -> dict:
+    async def live_params(self, session_id: str, ref: str) -> dict:
+        from . import guard
+        s = self.get(session_id)
+        return await guard.live_params(s, self._element(s, ref))
+
+    async def click_ref(self, session_id: str, ref: str, *, approved: bool = False) -> dict:
+        """``approved=True`` skips the guard; only the HITL-confirmed path may pass it."""
         s = self.get(session_id)
         el = self._element(s, ref)
-        if s.pre_activate is not None:
+        if s.pre_activate is not None and not approved:
             await s.pre_activate(s, el)  # may raise to park for approval
         await self._locator(s, ref).click(timeout=8000)
         try:

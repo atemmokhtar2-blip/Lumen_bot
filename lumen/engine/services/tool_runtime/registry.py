@@ -146,6 +146,8 @@ _TOOL_RISK: dict[str, str] = {
     "host_stop": "critical",
     "host_heal": "high",
     "host_diagnose": "low",
+    "browser_pay": "critical",
+    "browser_irreversible": "high",
 }
 
 _REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {

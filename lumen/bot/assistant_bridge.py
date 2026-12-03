@@ -76,11 +76,7 @@ async def _render(res, uid: int) -> str:
     if s == "needs_login":
         return await asyncio.to_thread(_login_link_text, uid, res.message)
     if s == "needs_approval":
-        a = res.approval or {}
-        return (
-            "وقفت قبل خطوة حساسة (دفع/إجراء مش بيتراجع عنه) وما نفذتهاش.\n"
-            f"التفاصيل: {a}\nالموافقة على الدفع لسه مش مفعلة في النسخة دي."
-        )
+        return await asyncio.to_thread(_park_for_approval, uid, res)
     if s == "busy":
         return "المتصفح مشغول دلوقتي، جرب بعد شوية."
     if s == "budget":
@@ -119,3 +115,103 @@ async def cmd_forget(update, context) -> None:
     from lumen.platform.site_vault import forget_site
     ok = await asyncio.to_thread(forget_site, int(user.id), site)
     await _reply(message, "اتمسح." if ok else "مفيش حاجة محفوظة للموقع ده.")
+
+
+# ---------------------------------------------------------------- M1.4: pay / irreversible gate
+_PENDING: dict[int, dict] = {}
+
+
+def _tool_for(kind: str) -> str:
+    return "browser_pay" if kind == "pay" else "browser_irreversible"
+
+
+def _park_for_approval(uid: int, res) -> str:
+    """Bind the parked click to HITL. The signed params include the amount on screen."""
+    from lumen.engine.services import browser_use as bu
+    from lumen.engine.services.multi_agent import get_blackboard
+    from lumen.engine.services.multi_agent.hitl import confirmation_token_for_state, request_confirmation
+    from lumen.engine.services.multi_agent.state import AgentState
+
+    a = res.approval or {}
+    live = bu.live_params(res.session_id, a.get("ref", ""))
+    if not live.get("site"):
+        bu.close_session(res.session_id)
+        return "وقفت قبل خطوة حساسة وما قدرتش أجهز طلب الموافقة، فلغيت المهمة."
+    tool = _tool_for(live["kind"])
+    state = AgentState(user_id=uid, principal_id=f"telegram:{uid}", user_text="assistant_browser_action")
+    pending = request_confirmation(
+        state, tool, raw_params=live,
+        reason=f"{live['site']}: {live['action']} {live['amount_shown']}".strip(),
+        board=get_blackboard(),
+    )
+    _PENDING[uid] = {
+        "state_id": state.state_id, "action_id": pending.action_id,
+        "token": confirmation_token_for_state(state),
+        "session_id": res.session_id, "ref": live["ref"], "tool": tool,
+    }
+    amount = f"\nالمبلغ الظاهر في الصفحة: {live['amount_shown']}" if live["amount_shown"] else "\n(مفيش مبلغ ظاهر في الصفحة)"
+    return (
+        "⚠️ وقفت قبل خطوة حساسة، ما اتنفذش حاجة.\n"
+        f"الموقع: {live['site']}\nالزر: {live['action']}{amount}\n"
+        "ابعت «تأكيد» للتنفيذ أو «رفض» للإلغاء. لو المبلغ أو الصفحة اتغيروا قبل ما تأكد، هتتطلب موافقة جديدة."
+    )
+
+
+def has_pending(uid: int) -> bool:
+    return uid in _PENDING
+
+
+async def handle_confirmation(update, context, text: str) -> bool:
+    """Runs BEFORE the generic HITL bridge so a browser action is never confirmed by it."""
+    user = update.effective_user
+    message = update.effective_message
+    if not enabled() or not user or int(user.id) not in _PENDING:
+        return False
+    from lumen.engine.services.multi_agent.hitl import parse_confirmation_message
+    parsed = parse_confirmation_message(text or "")
+    if parsed is None:
+        return False
+    uid = int(user.id)
+    p = _PENDING.pop(uid)
+    verb = parsed[0]
+    out = await asyncio.to_thread(_resolve, uid, p, verb)
+    await _reply(message, out[0])
+    for path in out[1]:
+        try:
+            with open(path, "rb") as fh:
+                await message.reply_photo(fh)
+        except Exception:  # noqa: BLE001
+            logger.warning("screenshot send failed")
+    return True
+
+
+def _resolve(uid: int, p: dict, verb: str) -> tuple[str, list[str]]:
+    from lumen.engine.services import browser_use as bu
+    from lumen.engine.services.multi_agent import get_blackboard
+    from lumen.engine.services.multi_agent.hitl import confirm_action, consume_execute_grant, reject_action
+    principal = f"telegram:{uid}"
+    sid = p["session_id"]
+    if verb == "reject":
+        reject_action(p["state_id"], p["action_id"], user_id=uid, principal_id=principal)
+        bu.close_session(sid)
+        return "تمام، ألغيت. ما اتنفذش حاجة.", []
+    ok, state, reason = confirm_action(
+        p["state_id"], p["action_id"], user_id=uid, principal_id=principal, confirm_token=p["token"])
+    if not ok or state is None:
+        bu.close_session(sid)
+        return f"الموافقة ما اتقبلتش ({reason}). ما اتنفذش حاجة.", []
+    live = bu.live_params(sid, p["ref"])
+    if not live.get("site"):
+        bu.close_session(sid)
+        return "الجلسة انتهت قبل التنفيذ. ما اتنفذش حاجة، ابعت المهمة من جديد.", []
+    # Grant is bound to the full params digest, including the amount that was on screen.
+    if not consume_execute_grant(state, p["tool"], user_id=uid, principal_id=principal, params=live):
+        bu.close_session(sid)
+        return "الصفحة أو المبلغ اتغيروا من وقت طلب الموافقة، فما نفذتش. ابعت المهمة من جديد وهتتطلب موافقة جديدة.", []
+    r = bu.click_approved(sid, p["ref"])
+    shot = bu.screenshot(sid)
+    bu.close_session(sid)
+    paths = [shot["path"]] if shot.get("ok") and shot.get("path") else []
+    if not r.get("ok"):
+        return f"حاولت أنفذ بس فشلت ({r.get('error')}).", paths
+    return "اتنفذت الضغطة المعتمدة. راجع الصورة. لو فيه خطوات تانية ابعت مهمة جديدة.", paths

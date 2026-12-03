@@ -92,6 +92,15 @@ def click_ref(session_id: str, ref: str) -> dict:
     return _call(manager().click_ref(session_id, ref), 30)
 
 
+def live_params(session_id: str, ref: str) -> dict:
+    return _call(manager().live_params(session_id, ref), 15)
+
+
+def click_approved(session_id: str, ref: str) -> dict:
+    """Click an element the guard parked. Caller MUST have consumed a HITL grant first."""
+    return _call(manager().click_ref(session_id, ref, approved=True), 30)
+
+
 def fill_ref(session_id: str, ref: str, text: str) -> dict:
     return _call(manager().fill_ref(session_id, ref, text), 30)
 

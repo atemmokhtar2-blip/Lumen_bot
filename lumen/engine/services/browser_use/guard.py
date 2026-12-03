@@ -54,17 +54,30 @@ def visible_amount(page_text: str) -> str:
     return found[-1].strip() if found else ""
 
 
-async def pre_activate(session: Any, element: dict) -> None:
+async def live_params(session: Any, element: dict, kind: str = "") -> dict[str, Any]:
+    """Params bound into the HITL grant. Recomputed from the LIVE page at resume time,
+    so a changed total / page / button label no longer matches the signed digest.
+    Key names avoid key/token/secret/password (hitl.redact_secrets would mask them)."""
     from urllib.parse import urlsplit
-    kind = classify(element, session.page.url)
-    if not kind:
-        return
+    kind = kind or classify(element, session.page.url)
     try:
         text = await session.page.evaluate("document.body ? document.body.innerText.slice(0, 6000) : ''")
     except Exception:  # noqa: BLE001
         text = ""
-    host = urlsplit(session.page.url).hostname or ""
+    return {
+        "kind": kind,
+        "site": urlsplit(session.page.url).hostname or "",
+        "action": (element.get("name") or "")[:80],
+        "ref": element.get("ref") or "",
+        "amount_shown": visible_amount(text) if kind == "pay" else "",
+    }
+
+
+async def pre_activate(session: Any, element: dict) -> None:
+    kind = classify(element, session.page.url)
+    if not kind:
+        return
+    p = await live_params(session, element, kind)
     raise ApprovalRequired(kind, {
-        "site": host, "action": (element.get("name") or "")[:80], "ref": element.get("ref") or "",
-        "amount": visible_amount(text) if kind == "pay" else "",
+        "site": p["site"], "action": p["action"], "ref": p["ref"], "amount": p["amount_shown"],
     })
