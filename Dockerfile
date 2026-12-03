@@ -46,6 +46,7 @@ COPY --from=builder /usr/local /usr/local
 COPY --from=builder --chown=65532:65532 /home/appuser /home/appuser
 COPY --from=builder --chown=65532:65532 /tmp/lumen_output /tmp/lumen_output
 COPY --chown=65532:65532 . .
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # The base image ships pip; remove packaging tools from the final runtime.
 RUN rm -rf /usr/local/lib/python3.12/site-packages/pip \
@@ -78,12 +79,13 @@ RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && test -z "$(find / -xdev -type f -perm /6000 -print -quit)" \
     && chown -R 65532:65532 /app /home/appuser /tmp/lumen_output
 
-USER 65532:65532
+# No USER here on purpose: docker-entrypoint.sh chowns mounted volumes, then drops to
+# uid 65532 with setpriv (util-linux) before starting Python. The app never runs as root.
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD ["/usr/local/bin/python3.12", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.getenv('PORT', '8080'), timeout=4)"]
 
-ENTRYPOINT ["/usr/local/bin/python3.12"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["main.py"]

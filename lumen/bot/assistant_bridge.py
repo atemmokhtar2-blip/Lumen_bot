@@ -25,8 +25,14 @@ def user_allowed(uid: int) -> bool:
     return uid in ids
 
 
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff\u061c"), None)
+
+
 def parse_trigger(text: str) -> str | None:
-    m = _TRIGGER.match(text or "")
+    # RTL keyboards often prepend invisible marks, and then Telegram sends no
+    # bot_command entity, so the text must be matched here too.
+    text = (text or "").translate(_INVISIBLE).replace("\uff0f", "/").replace("\u2044", "/")
+    m = _TRIGGER.match(text)
     if not m:
         return None
     return m.group(1).strip()
@@ -43,8 +49,12 @@ async def handle_task(update, context, task: str) -> bool:
     """Returns True if the message was consumed."""
     message = update.effective_message
     user = update.effective_user
-    if not enabled() or not user or not user_allowed(int(user.id)):
+    if not enabled() or not user:
         return False
+    if not user_allowed(int(user.id)):
+        logger.info("assistant: user %s not allowed (set ASSISTANT_USER_IDS)", int(user.id))
+        await _reply(message, "المساعد غير مفعّل لحسابك.")
+        return True
     if not task:
         await _reply(message, "اكتب المهمة بعد الأمر، مثال:\n/do افتح example.com وقولي العنوان")
         return True

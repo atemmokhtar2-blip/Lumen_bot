@@ -74,3 +74,17 @@ def test_login_server_routes():
     paths = {r.resource.canonical for r in create_login_app().router.routes() if r.resource}
     assert "/v1/site-login/{token}" in paths and "/health" in paths
     assert not any("generate" in p or "billing" in p for p in paths)
+
+
+def test_parse_trigger_with_rtl_marks_and_fullwidth_slash():
+    assert ab.parse_trigger("\u200f/do افتح موقع امازون") == "افتح موقع امازون"
+    assert ab.parse_trigger("\u202bنفذ: افتح x") == "افتح x"
+    assert ab.parse_trigger("\uff0fdo hi") == "hi"
+
+
+def test_not_allowed_gets_reply_not_fallthrough(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_USER_IDS", "5")
+    u = _U(1)
+    assert asyncio.run(ab.handle_task(u, None, "x")) is True
+    assert "غير مفعّل" in u.effective_message.out[-1]
