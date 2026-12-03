@@ -135,3 +135,40 @@ def test_login_message_has_link_expiry_and_resume(monkeypatch):
     u2 = _U(1)
     assert asyncio.run(ab.handle_resume(u2, None, "تم")) is True
     assert calls == ["هات طلباتي", "هات طلباتي"] and u2.effective_message.out[-1] == "خلصت"
+
+
+def test_reply_retries_then_succeeds_and_logs(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    slept = []
+    async def fake_sleep(s): slept.append(s)
+    monkeypatch.setattr(ab.asyncio, "sleep", fake_sleep)
+    class Flaky:
+        n = 0
+        async def reply_text(self, t):
+            Flaky.n += 1
+            if Flaky.n < 3:
+                raise ConnectionError("tls handshake")
+    assert asyncio.run(ab._reply(Flaky(), "نتيجة سرية", status="ok")) is True
+    assert Flaky.n == 3 and slept == [1.0, 2.0]
+    # the platform SecretRedactFilter rewrites ": " to ":" in log lines; compare modulo that
+    log = "\n".join(r.getMessage() for r in caplog.records).replace(": ", ":")
+    assert "assistant reply:sending len=10 status=ok" in log and "نتيجة" not in log
+
+
+def test_reply_total_failure_does_not_raise_and_logs(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    async def fake_sleep(s): pass
+    monkeypatch.setattr(ab.asyncio, "sleep", fake_sleep)
+    class Dead:
+        async def reply_text(self, t): raise ConnectionError("x")
+    assert asyncio.run(ab._reply(Dead(), "abc", status="error")) is False
+    assert "assistant reply:send failed after 3 attempts len=3" in "\n".join(r.getMessage() for r in caplog.records).replace(": ", ":")
+
+
+def test_browser_log_helpers_redact():
+    from lumen.engine.services.browser_use.sessions import safe_url, safe_text
+    assert safe_url("https://a.com/reset/ABCDEFGHIJKLMNOPQRSTUVWX123?token=abc#x") == "a.com/reset/<redacted>"
+    assert safe_url("https://www.amazon.com/gp/css/order-history?ref=1") == "www.amazon.com/gp/css/order-history"
+    assert "<email>" in safe_text("Sign in me@x.com") and "me@x.com" not in safe_text("Sign in me@x.com")
