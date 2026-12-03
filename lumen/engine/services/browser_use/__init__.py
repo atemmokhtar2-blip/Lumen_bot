@@ -109,7 +109,7 @@ def screenshot(session_id: str, path: str | None = None, **kw: Any) -> dict:
 
 
 def vault_fill(session_id: str, user_id: int, username_ref: str = "", password_ref: str = "") -> dict:
-    from .vault_fill import vault_fill as _vf
+    from .secure_fill import vault_fill as _vf
     return _call(_vf(manager(), session_id, user_id, username_ref, password_ref), 30)
 
 

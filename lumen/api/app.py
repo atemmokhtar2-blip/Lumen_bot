@@ -7,7 +7,7 @@ import os
 
 from aiohttp import web
 
-from lumen.api.routes import audit, billing, dashboard, generate, github_webhooks, github_app, health, hosts, jobs, tenants, usage, runs_ux, secrets, secret_rotation
+from lumen.api.routes import audit, billing, dashboard, generate, github_webhooks, github_app, health, hosts, jobs, tenants, usage, runs_ux, secrets, secret_rotation, site_login
 from lumen.api.request_firewall import request_firewall_middleware
 from lumen.api.edge_waf import edge_waf_middleware
 
@@ -213,7 +213,8 @@ async def json_body_middleware(request: web.Request, handler):
     )
 
     path = request.path or ""
-    if path in RAW_BODY_PATHS:
+    if path in RAW_BODY_PATHS or path.startswith("/v1/site-login/"):
+        # site-login form posts urlencoded (capability-token URL; handler caps its own body)
         return await handler(request)
 
     max_size = int(os.getenv("API_CLIENT_MAX_SIZE") or str(256 * 1024))
@@ -509,6 +510,9 @@ window.ui = SwaggerUIBundle({
 
     app.router.add_get("/v1/billing/checkout/success", billing.checkout_success)
     app.router.add_get("/v1/billing/checkout/cancel", billing.checkout_cancel)
+    # Site-login link lane (capability URL; single-use token bound to user+host)
+    app.router.add_get("/v1/site-login/{token}", site_login.show_form)
+    app.router.add_post("/v1/site-login/{token}", site_login.submit_form)
     # Authenticated
     app.router.add_post("/v1/telegram/secrets", secrets.submit_telegram_secret)
     app.router.add_post("/v1/telegram/secrets/status", secrets.secret_status)

@@ -25,6 +25,13 @@ def upgrade() -> None:
         PRIMARY KEY (user_id, host))""")
 
 
+    op.execute("""
+    CREATE TABLE IF NOT EXISTS site_login_link (
+        token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, host TEXT NOT NULL,
+        expires_at DOUBLE PRECISION NOT NULL)""")
+
+
 def downgrade() -> None:
+    op.execute("DROP TABLE IF EXISTS site_login_link")
     op.execute("DROP TABLE IF EXISTS site_grant")
     op.execute("DROP TABLE IF EXISTS site_vault")

@@ -78,7 +78,7 @@ def test_audit_never_contains_secrets(_env):
 
 @needs_browser
 def test_vault_fill_browser_side_only(https_server, profile_root, _env):
-    from lumen.engine.services.browser_use.vault_fill import vault_fill
+    from lumen.engine.services.browser_use.secure_fill import vault_fill
     page_host = "127.0.0.1"
 
     async def run():
