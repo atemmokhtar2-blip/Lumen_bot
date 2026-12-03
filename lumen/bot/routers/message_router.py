@@ -159,6 +159,9 @@ async def _handle_message_body(
             if user is not None and await _ab.handle_confirmation(update, context, request):
                 await _clear_thinking()
                 return
+            if user is not None and await _ab.handle_resume(update, context, request):
+                await _clear_thinking()
+                return
             _task = _ab.parse_trigger(request)
             if _task is not None and user is not None:
                 await _clear_thinking()

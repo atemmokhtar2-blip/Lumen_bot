@@ -119,3 +119,26 @@ def test_budget_and_unknown_tool_are_safe(monkeypatch):
     res = run_task("x", 1, decide_fn=lambda m, u: {"tool": None, "args": {}}, browser=b, max_steps=3)
     assert res.status == "budget" and b.closed == ["s"]
     assert run_task("x", 0, decide_fn=None, browser=b).status == "failed"
+
+
+def test_ask_user_on_login_wall_becomes_needs_login(monkeypatch):
+    """Model asks the user to log in himself -> system converts it to the secure link flow."""
+    from lumen.engine.services.assistant_runtime import runtime as rt
+
+    class B:
+        closed = False
+        def open_session(self, uid): return {"ok": True, "session_id": "s"}
+        def manager(self):
+            class M:
+                def get(s, sid):
+                    class S: pre_activate = None; last_snapshot = {}
+                    return S()
+            return M()
+        def snapshot(self, sid):
+            return {"ok": True, "snapshot": {"url": "https://www.amazon.com/ap/signin", "elements": [
+                {"ref": "e1", "tag": "input", "type": "email"}, {"ref": "e2", "tag": "input", "type": "password"}]}}
+        def close_session(self, sid): self.closed = True
+    monkeypatch.setattr("lumen.platform.site_vault.resolve_site_login", lambda *a, **k: None)
+    seq = iter([{"tool": "ask_user", "args": {"question": "سجل دخول في المتصفح المفتوح"}}])
+    r = rt.run_task("g", 1, decide_fn=lambda m, u: next(seq), browser=B())
+    assert r.status == "needs_login" and r.message == "amazon.com"
