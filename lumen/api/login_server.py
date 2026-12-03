@@ -14,8 +14,26 @@ from lumen.api.routes import site_login
 logger = logging.getLogger("lumen.login_server")
 
 
+@web.middleware
+async def _site_login_access_log(request: web.Request, handler):
+    """Access log for the two /v1/site-login routes only; the token is cut to 6 chars."""
+    status = 500
+    try:
+        resp = await handler(request)
+        status = resp.status
+        return resp
+    except web.HTTPException as exc:
+        status = exc.status
+        raise
+    finally:
+        path = request.path
+        if path.startswith("/v1/site-login/"):
+            tok = path[len("/v1/site-login/"):]
+            logger.info("site_login: access %s /v1/site-login/%s... %s", request.method, tok[:6], status)
+
+
 def create_login_app() -> web.Application:
-    app = web.Application(client_max_size=16 * 1024)
+    app = web.Application(client_max_size=16 * 1024, middlewares=[_site_login_access_log])
 
     async def ok(_request: web.Request) -> web.Response:
         return web.Response(text="ok")

@@ -113,3 +113,37 @@ def test_through_real_app_middleware(monkeypatch):
             assert r.status == 200 and PW not in await r.text()
     _run(go())
     assert sv.resolve_site_login(11, "bank.example").password == PW
+
+
+def test_login_events_are_logged_without_secrets(caplog):
+    import asyncio, logging
+    from aiohttp.test_utils import TestClient, TestServer
+    from lumen.api.login_server import create_login_app
+    from lumen.platform.site_vault import links, store
+    links.set_store(links.MemoryLinks())
+    store.set_backend(store.MemoryBackend()) if hasattr(store, "MemoryBackend") else None
+    caplog.set_level(logging.INFO)
+    tok = links.create_link(7, "shop.example.com")
+
+    async def go():
+        async with TestClient(TestServer(create_login_app(), access_log=None)) as c:
+            assert (await c.get(f"/v1/site-login/{tok}")).status == 200
+            r = await c.post(f"/v1/site-login/{tok}", data={"username": "me@x.com", "password": "SuperSecret99"})
+            assert r.status == 200
+            assert (await c.post(f"/v1/site-login/{tok}", data={"username": "a", "password": "b"})).status == 404
+    asyncio.run(go())
+    # The test client's own aiohttp.access logger is a harness artifact; production runs the
+    # login server with access_log=None (asserted below) and uses only our redacting middleware.
+    import inspect
+    from lumen.api import login_server
+    assert "access_log=None" in inspect.getsource(login_server.serve_forever)
+    caplog.records[:] = [r for r in caplog.records if r.name != "aiohttp.access"]
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "link minted user=7 host=shop.example.com token_hash_prefix=" in log
+    assert "form submitted user=7 host=shop.example.com consumed=true" in log
+    assert "token rejected" in log
+    assert "access GET /v1/site-login/" + tok[:6] + "... 200" in log
+    assert "access POST /v1/site-login/" + tok[:6] + "... 404" in log
+    leaks = [(r.name, r.getMessage()[:90]) for r in caplog.records if tok in r.getMessage()]
+    assert not leaks, leaks
+    assert tok not in log and "SuperSecret99" not in log and "me@x.com" not in log

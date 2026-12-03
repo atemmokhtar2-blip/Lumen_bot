@@ -36,10 +36,17 @@ def _gone() -> web.Response:
     return _page("<h3>الرابط غير صالح أو انتهت صلاحيته</h3><p>اطلب رابطًا جديدًا من البوت.</p>", 404)
 
 
+def _log_rejected(token: str, method: str) -> None:
+    # Tokens are single use and hashed at rest, so "expired" and "already used" look the same.
+    logger.info("site_login: token rejected (expired or already used) method=%s token_prefix=%s",
+                method, (token or "")[:6])
+
+
 async def show_form(request: web.Request) -> web.Response:
     from lumen.platform.site_vault.links import peek_link
     rec = peek_link(request.match_info.get("token", ""))
     if rec is None:
+        _log_rejected(request.match_info.get("token", ""), "get")
         return _gone()
     return _page(
         f"<h3>حفظ حساب موقع <bdi dir='ltr'>{html.escape(rec.host)}</bdi></h3>"
@@ -57,6 +64,7 @@ async def submit_form(request: web.Request) -> web.Response:
     if request.content_length is not None and request.content_length > _MAX_BODY:
         return _page("<h3>الطلب كبير</h3>", 413)
     if peek_link(token) is None:
+        _log_rejected(token, "post")
         return _gone()
     data = await request.post()
     username = str(data.get("username") or "").strip()
@@ -65,6 +73,7 @@ async def submit_form(request: web.Request) -> web.Response:
         return _page("<h3>البيانات ناقصة</h3><p>ارجع واملأ الخانتين.</p>", 400)
     rec = consume_link(token)  # atomic single use; a second POST gets None
     if rec is None:
+        _log_rejected(token, "post")
         return _gone()
     try:
         save_login(rec.user_id, rec.host, username, password)
@@ -72,6 +81,7 @@ async def submit_form(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         logger.exception("site_login save failed user=%s host=%s", rec.user_id, rec.host)
         return _page("<h3>تعذر الحفظ</h3><p>اطلب رابطًا جديدًا من البوت.</p>", 500)
+    logger.info("site_login: form submitted user=%s host=%s consumed=true", rec.user_id, rec.host)
     _notify(rec.user_id, f"✅ تم حفظ حسابك لموقع {rec.host} مشفرًا. ارجع للمحادثة وكمّل طلبك.")
     return _page("<h3>✅ تم الحفظ</h3><p>ارجع إلى تيليجرام.</p>")
 
