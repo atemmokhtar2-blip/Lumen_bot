@@ -88,3 +88,27 @@ def test_not_allowed_gets_reply_not_fallthrough(monkeypatch):
     u = _U(1)
     assert asyncio.run(ab.handle_task(u, None, "x")) is True
     assert "غير مفعّل" in u.effective_message.out[-1]
+
+
+@pytest.mark.parametrize("text,task", [
+    ("do/ افتح موقع امازون بحسابي", "افتح موقع امازون بحسابي"),
+    ("/do افتح x", "افتح x"),
+    ("do : افتح x", "افتح x"),
+    ("do: افتح x", "افتح x"),
+    ("/ do افتح x", "افتح x"),
+    ("\u200fdo/ افتح x", "افتح x"),
+    ("  \u202b/do\u202c  افتح x", "افتح x"),
+    ("نفذ افتح x", "افتح x"),
+    ("نفّذ افتح x", "افتح x"),
+    ("نفذ: افتح x", "افتح x"),
+    ("نفذ/ افتح x", "افتح x"),
+    ("/نفذ افتح x", "افتح x"),
+    ("DO/ open x", "open x"),
+])
+def test_forgiving_trigger(text, task):
+    assert ab.parse_trigger(text) == task
+
+
+@pytest.mark.parametrize("text", ["do you know the time", "نفذت المهمة", "hello do/ x", "/dont x", "done: x", "ندفذ x"])
+def test_trigger_non_matches(text):
+    assert ab.parse_trigger(text) is None
