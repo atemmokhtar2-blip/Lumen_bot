@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Callable, Awaitable
 
 from . import profiles
@@ -29,6 +31,31 @@ def _int_env(name: str, default: int, lo: int, hi: int) -> int:
         return max(lo, min(hi, int(os.getenv(name) or default)))
     except ValueError:
         return default
+
+
+_log = logging.getLogger("lumen.browser")
+_LONG_SEG = re.compile(r"^[A-Za-z0-9_\-=.%~+]{20,}$")
+_EMAIL = re.compile(r"\S+@\S+")
+
+
+def safe_url(url: str) -> str:
+    """host + path only (no query/fragment); long opaque path segments look like tokens."""
+    try:
+        u = urlsplit(url or "")
+        segs = ["<redacted>" if _LONG_SEG.match(x) else x for x in (u.path or "").split("/")]
+        return ((u.hostname or "") + "/".join(segs))[:120]
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+def safe_text(text: str, n: int = 80) -> str:
+    t = _EMAIL.sub("<email>", (text or "").replace("\n", " "))
+    t = re.sub(r"[A-Za-z0-9_\-]{24,}", "<redacted>", t)
+    return t[:n]
+
+
+def _role(el: dict) -> str:
+    return (el.get("role") or f"{el.get('tag', '?')}{'[' + el['type'] + ']' if el.get('type') else ''}")[:30]
 
 
 class BrowserError(RuntimeError):
@@ -218,8 +245,10 @@ class BrowserManager:
             resp = await s.page.goto(url, wait_until="domcontentloaded", timeout=self.nav_timeout_ms)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"navigation_failed:{str(exc).splitlines()[0][:160]}"}
+        title = await s.page.title()
+        _log.info("browser navigate: %s status=%s", safe_url(s.page.url), resp.status if resp else None)
         return {"ok": True, "status": resp.status if resp else None, "url": s.page.url,
-                "title": await s.page.title()}
+                "title": title}
 
     async def snapshot(self, session_id: str) -> dict:
         s = self.get(session_id)
@@ -229,6 +258,8 @@ class BrowserManager:
             pass
         snap = await take_snapshot(s.page)
         s.last_snapshot = snap
+        _log.info("browser snapshot: host=%s title=%r elements=%d", (urlsplit(s.page.url).hostname or ""),
+                  safe_text(snap.get("title", "")), len(snap.get("elements") or []))
         return snap
 
     async def snapshot_text(self, session_id: str) -> str:
@@ -257,6 +288,7 @@ class BrowserManager:
         el = self._element(s, ref)
         if s.pre_activate is not None and not approved:
             await s.pre_activate(s, el)  # may raise to park for approval
+        _log.info("browser click: role=%s ref=%s host=%s", _role(el), ref, urlsplit(s.page.url).hostname or "")
         await self._locator(s, ref).click(timeout=8000)
         try:
             await s.page.wait_for_load_state("domcontentloaded", timeout=4000)
@@ -271,6 +303,7 @@ class BrowserManager:
             return {"ok": False, "error": "sensitive_field_use_vault_fill"}
         if len(text) > 2000:
             return {"ok": False, "error": "text_too_long"}
+        _log.info("browser type: role=%s ref=%s host=%s", _role(el), ref, urlsplit(s.page.url).hostname or "")
         await self._locator(s, ref).fill(text, timeout=8000)
         return {"ok": True}
 
@@ -291,4 +324,5 @@ class BrowserManager:
         out = Path(path) if path else Path(profiles.user_dir(s.user_id)) / f"shot-{int(time.time())}.png"
         out.parent.mkdir(parents=True, exist_ok=True)
         await s.page.screenshot(path=str(out), full_page=full_page, type="png")
+        _log.info("browser screenshot: saved %s host=%s", out.name, urlsplit(s.page.url).hostname or "")
         return {"ok": True, "path": str(out)}

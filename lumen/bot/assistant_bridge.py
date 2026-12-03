@@ -55,11 +55,37 @@ def parse_trigger(text: str) -> str | None:
     return m.group(1).strip()
 
 
-async def _reply(message, text: str) -> None:
-    try:
-        await message.reply_text(text[:3900])
-    except Exception:  # noqa: BLE001
-        logger.exception("assistant reply failed")
+_SEND_ATTEMPTS = 3
+_SEND_BACKOFF = (1.0, 2.0)
+
+
+async def _send_with_retry(label: str, size: int, send) -> bool:
+    """Run ``send()`` (a fresh Telegram request each time) up to 3 times: 1s, 2s backoff.
+    Never raises; a send failure must not abort the task or lose the text silently."""
+    for attempt in range(1, _SEND_ATTEMPTS + 1):
+        try:
+            await send()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("assistant %s: send attempt %d/%d failed (%s)", label, attempt, _SEND_ATTEMPTS,
+                           type(exc).__name__)
+            if attempt < _SEND_ATTEMPTS:
+                await asyncio.sleep(_SEND_BACKOFF[attempt - 1])
+    logger.error("assistant %s: send failed after %d attempts len=%d", label, _SEND_ATTEMPTS, size)
+    return False
+
+
+async def _reply(message, text: str, *, status: str = "info") -> bool:
+    text = text[:3900]
+    logger.info("assistant reply: sending len=%d status=%s", len(text), status)
+    return await _send_with_retry("reply", len(text), lambda: message.reply_text(text))
+
+
+async def _send_photo(message, path: str) -> bool:
+    async def _once():
+        with open(path, "rb") as fh:   # fresh file handle per attempt
+            await message.reply_photo(fh)
+    return await _send_with_retry("photo", 0, _once)
 
 
 async def handle_task(update, context, task: str) -> bool:
@@ -87,12 +113,9 @@ async def handle_task(update, context, task: str) -> bool:
     if res.status == "needs_login":
         _RESUME[uid] = {"goal": task, "at": time.time()}
     for path in res.screenshots[-3:]:
-        try:
-            with open(path, "rb") as fh:
-                await message.reply_photo(fh)
-        except Exception:  # noqa: BLE001
-            logger.warning("screenshot send failed")
-    await _reply(message, await _render(res, uid))
+        await _send_photo(message, path)
+    status = {"done": "ok", "failed": "error", "budget": "error", "busy": "error"}.get(res.status, res.status)
+    await _reply(message, await _render(res, uid), status=status)
     return True
 
 
@@ -216,11 +239,7 @@ async def handle_confirmation(update, context, text: str) -> bool:
     out = await asyncio.to_thread(_resolve, uid, p, verb)
     await _reply(message, out[0])
     for path in out[1]:
-        try:
-            with open(path, "rb") as fh:
-                await message.reply_photo(fh)
-        except Exception:  # noqa: BLE001
-            logger.warning("screenshot send failed")
+        await _send_photo(message, path)
     return True
 
 
