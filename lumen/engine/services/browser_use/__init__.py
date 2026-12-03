@@ -100,6 +100,11 @@ def screenshot(session_id: str, path: str | None = None, **kw: Any) -> dict:
     return _call(manager().screenshot(session_id, path, **kw), 30)
 
 
+def vault_fill(session_id: str, user_id: int, username_ref: str = "", password_ref: str = "") -> dict:
+    from .vault_fill import vault_fill as _vf
+    return _call(_vf(manager(), session_id, user_id, username_ref, password_ref), 30)
+
+
 def shutdown() -> None:
     global _mgr
     with _mgr_lock:
@@ -154,6 +159,6 @@ def fill(session_id: str, selector: str, value: str) -> dict:
 __all__ = [
     "BrowserError", "BrowserManager", "Session", "is_playwright_available", "manager",
     "open_session", "close_session", "navigate", "snapshot", "click_ref", "fill_ref",
-    "press", "scroll", "screenshot", "shutdown",
+    "press", "scroll", "screenshot", "vault_fill", "shutdown",
     "browse_url", "get_content", "click", "fill",
 ]
