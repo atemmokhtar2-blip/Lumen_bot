@@ -8,7 +8,19 @@ import re
 
 logger = logging.getLogger("lumen.assistant.bot")
 
-_TRIGGER = re.compile(r"^\s*(?:/do(?:@\w+)?(?=\s|$)|نفذ(?=[\s:：]|$))\s*[:：]?\s*(.*)$", re.S | re.I)
+_SEP = r"[/\\:：]"
+# Forms accepted after normalisation (Arabic keyboards often move the slash to the end):
+#   /do task   /do@bot task   do/ task   do: task   do :task   /نفذ task   نفذ task   نفذ: task   نفذ/ task
+# Bare English "do task" is NOT accepted (it is an ordinary sentence start).
+_TRIGGER = re.compile(
+    r"^\s*(?:"
+    r"/\s*do(?:@\w+)?(?!\w)\s*" + _SEP + r"?"
+    r"|do\s*" + _SEP +
+    r"|/?\s*نفذ(?!\w)\s*" + _SEP + r"?"
+    r")\s*(.*)$",
+    re.S | re.I,
+)
+_TASHKEEL = re.compile("[\u064b-\u065f\u0670\u0640]")
 
 
 def enabled() -> bool:
@@ -28,13 +40,17 @@ def user_allowed(uid: int) -> bool:
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff\u061c"), None)
 
 
+def normalize(text: str) -> str:
+    t = (text or "").translate(_INVISIBLE).replace("\uff0f", "/").replace("\u2044", "/")
+    return _TASHKEEL.sub("", t)
+
+
 def parse_trigger(text: str) -> str | None:
-    # RTL keyboards often prepend invisible marks, and then Telegram sends no
-    # bot_command entity, so the text must be matched here too.
-    text = (text or "").translate(_INVISIBLE).replace("\uff0f", "/").replace("\u2044", "/")
-    m = _TRIGGER.match(text)
+    t = normalize(text)
+    m = _TRIGGER.match(t)
     if not m:
         return None
+    logger.info("assistant: trigger matched on %r", t[:60])
     return m.group(1).strip()
 
 
