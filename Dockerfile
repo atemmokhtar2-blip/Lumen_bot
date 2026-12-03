@@ -57,14 +57,21 @@ RUN rm -rf /usr/local/lib/python3.12/site-packages/pip \
            /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
     && /usr/local/bin/python3.12 -c "import importlib.util; assert importlib.util.find_spec('pip') is None"
 
-# Assistant browser: Chromium headless shell + its system libs (Debian 13 supported by
-# Playwright). Non-fatal: if this layer fails the bot still builds and the assistant
-# reports "browser_unavailable" (ASSISTANT_ENABLED stays off by default).
+# Assistant browser: Chromium headless shell + the exact system libs Playwright 1.65
+# lists for debian13 (chromium group) + fonts (Arabic/emoji for screenshots).
+# NOT non-fatal: a failed install, or a browser that cannot launch, fails the build.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN ( /usr/local/bin/python3.12 -m playwright install --with-deps --only-shell chromium \
-      && chmod -R a+rX /ms-playwright ) \
-    || echo "WARN: chromium install failed; assistant browser disabled" ; \
-    apt-get clean; rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 \
+       libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
+       libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
+       libxkbcommon0 libxrandr2 libfontconfig1 libfreetype6 \
+       fonts-liberation fonts-noto-color-emoji fonts-dejavu-core \
+    && /usr/local/bin/python3.12 -m playwright install --only-shell chromium \
+    && chmod -R a+rX /ms-playwright \
+    && /usr/local/bin/python3.12 -c "from playwright.sync_api import sync_playwright as s; p=s().start(); b=p.chromium.launch(); pg=b.new_page(); pg.set_content('<p>ok</p>'); assert pg.inner_text('p')=='ok'; b.close(); p.stop(); print('chromium smoke ok')" \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # No runtime feature needs setuid/setgid helpers; remove these privilege paths.
 RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
