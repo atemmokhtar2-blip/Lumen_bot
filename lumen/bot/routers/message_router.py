@@ -309,6 +309,18 @@ async def _handle_message_body(
     except Exception:
         logger.exception("multi_agent HITL bridge failed")
 
+    # Assistant (browser tasks): "/do <task>" or "نفذ: <task>" -- off unless ASSISTANT_ENABLED=1
+    try:
+        from .. import assistant_bridge as _ab
+        if _ab.enabled():
+            _task = _ab.parse_trigger(request)
+            if _task is not None and user is not None:
+                await _clear_thinking()
+                if await _ab.handle_task(update, context, _task):
+                    return
+    except Exception:
+        logger.exception("assistant bridge failed")
+
     # User plan status from MongoDB
     if request.lower().split("@")[0] in {"/plan", "/myplan", "/خطة"}:
         uid = int(user.id) if user else 0

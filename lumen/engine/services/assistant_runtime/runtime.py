@@ -19,7 +19,7 @@ logger = logging.getLogger("lumen.assistant")
 
 @dataclass
 class TaskResult:
-    status: str                      # done | asked | needs_approval | failed | budget | busy
+    status: str                      # done | asked | needs_login | needs_approval | failed | budget | busy
     message: str = ""
     screenshots: list[str] = field(default_factory=list)
     approval: dict | None = None     # guard summary when status == needs_approval
@@ -108,6 +108,10 @@ def run_task(
                 except Exception:  # noqa: BLE001
                     pass
             obs = _dispatch(browser, sid, uid, tool, args, result)
+            if obs.get("login"):
+                result = TaskResult("needs_login", str(obs["login"]), steps=step, session_id=sid,
+                                    screenshots=result.screenshots)
+                break
             if obs.get("approval"):
                 result = TaskResult("needs_approval", "approval_required", approval=obs["approval"], steps=step,
                                     session_id=sid, screenshots=result.screenshots)
@@ -152,6 +156,8 @@ def _dispatch(browser: Any, sid: str, uid: int, tool: str, args: dict, result: T
             return {"text": f"unknown_tool:{tool}"}
         if isinstance(r, dict) and r.get("approval"):
             return {"approval": r["approval"]}
+        if tool == "vault_fill" and isinstance(r, dict) and r.get("error") in ("no_saved_login", "grant_required"):
+            return {"login": r.get("host") or "site"}
         return {"text": _short(r)}
     except ApprovalRequired as exc:  # pragma: no cover (sync path raises inside loop thread)
         return {"approval": {"kind": exc.kind, **exc.summary}}
