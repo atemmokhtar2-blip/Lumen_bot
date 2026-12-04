@@ -23,7 +23,7 @@ psycopg[binary]==3.2.4
 psycopg-pool==3.3.3
 
 redis==5.2.1
-rq==2.1.0
+rq==3.0.1
 
 # Observability (OpenTelemetry + Prometheus)
 opentelemetry-api==1.45.2
