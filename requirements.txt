@@ -73,7 +73,7 @@ aiodocker>=0.22.0
 argon2-cffi==23.1.0
 
 # Security-patched transitive dependencies (pinned for reproducible audits)
-certifi==2026.10.18
+certifi==2026.11.20
 dnspython==2.9.2
 multidict==6.9.1
 urllib3==2.8.0
