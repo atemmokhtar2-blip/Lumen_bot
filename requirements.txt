@@ -69,7 +69,7 @@ langgraph-checkpoint-postgres==3.2.1
 
 # Official MCP Python SDK
 mcp==1.30.0
-aiodocker>=0.22.0
+aiodocker>=0.27.0
 argon2-cffi==23.1.0
 
 # Security-patched transitive dependencies (pinned for reproducible audits)
